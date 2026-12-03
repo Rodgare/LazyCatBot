@@ -325,7 +325,7 @@ func (n queueNotice) queuedText() string {
 
 func (n queueNotice) processingText() string {
 	var b strings.Builder
-	b.WriteString("⚙️ Генерируем отчёт…")
+	b.WriteString("⚙️ Генерирую отчёт…")
 	if n.Title != "" {
 		b.WriteString("\n**" + n.Title + "**")
 	}
@@ -793,7 +793,7 @@ func (w *Worker) processRaids(job KillJob) {
 			w.enrichRaidCharacters(&rep, job.Realm)
 			report = &rep
 
-			notice := "⚙️ Генерируем отчёт…"
+			notice := "⚙️ Генерирую отчёт…"
 			if rep.BossName != "" {
 				notice += "\n**" + rep.BossName + "**"
 			}

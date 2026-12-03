@@ -225,8 +225,7 @@ func (c *Client) FetchChallengeScores(realm string, season, weekID int) ([]model
 func (c *Client) FetchGuildLatestBossKills(realm string, guildID int) (*models.LatestBossKills, error) {
 	realm = normalizeRealm(realm)
 	page := 1
-	weekFrom, weekTo := c.GetLastWeek()
-	endpoint := fmt.Sprintf("/api/base/%s/progression/pve/latest-boss-kills?page=%d&week_from=%s&week_to=%s&guild=%d", realm, page, weekFrom, weekTo, guildID)
+	endpoint := fmt.Sprintf("/api/base/%s/progression/pve/latest-boss-kills?page=%d&guild=%d", realm, page, guildID)
 	var res models.LatestBossKills
 
 	if err := c.makeRequest(endpoint, &res); err != nil {
