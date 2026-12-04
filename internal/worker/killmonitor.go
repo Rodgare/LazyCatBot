@@ -1185,7 +1185,7 @@ func (w *Worker) createReport(fight *models.BossFight, killID int, realm string)
 			pRole = "hps"
 		}
 
-		playerReport, err = w.lbStore.GetPlayerRank(fight.Order, fight.Encounter, playerReport, pRole)
+		playerReport, err = w.lbStore.GetPlayerRank(realm, fight.Order, fight.Encounter, playerReport, pRole)
 		if err != nil {
 			w.logger.Error("Getting player rank error", "error", err)
 		}

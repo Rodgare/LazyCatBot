@@ -146,7 +146,10 @@ func (s *LeaderboardStorage) UpsertPlayer(realm string, raid, boss int, p models
 	return err
 }
 
-func (s *LeaderboardStorage) GetPlayerRank(raid, boss int, p models.PlayerReport, role string) (models.PlayerReport, error) {
+func (s *LeaderboardStorage) GetPlayerRank(realm string, raid, boss int, p models.PlayerReport, role string) (models.PlayerReport, error) {
+	if realm == "" {
+		realm = "x3"
+	}
 	var ilvlRank, ilvlTotal, specRank, specTotal, classRank, classTotal, overallRank, overallTotal int
 
 	valField := "dps"
@@ -155,14 +158,14 @@ func (s *LeaderboardStorage) GetPlayerRank(raid, boss int, p models.PlayerReport
 	}
 
 	query := fmt.Sprintf(`SELECT 
-		(SELECT COUNT(*) + 1 FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ? AND ilvl <= ? AND %s > ?) as ilvl_rank,
-		(SELECT COUNT(*) FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ? AND ilvl <= ?) as ilvl_total,
-		(SELECT COUNT(*) + 1 FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ? AND %s > ?) as spec_rank,
-		(SELECT COUNT(*) FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ?) as spec_total,
-		(SELECT COUNT(*) + 1 FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND class_id = ? AND %s > ?) as class_rank,
-		(SELECT COUNT(*) FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND class_id = ?) as class_total,
-		(SELECT COUNT(*) + 1 FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND %s > ?) as overall_rank,
-		(SELECT COUNT(*) FROM leaderboard WHERE raid_id = ? AND boss_id = ? AND %s > 0) as overall_total;`,
+		(SELECT COUNT(*) + 1 FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ? AND ilvl <= ? AND %s > ?) as ilvl_rank,
+		(SELECT COUNT(*) FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ? AND ilvl <= ?) as ilvl_total,
+		(SELECT COUNT(*) + 1 FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ? AND %s > ?) as spec_rank,
+		(SELECT COUNT(*) FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND class_id = ? AND spec_id = ?) as spec_total,
+		(SELECT COUNT(*) + 1 FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND class_id = ? AND %s > ?) as class_rank,
+		(SELECT COUNT(*) FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND class_id = ?) as class_total,
+		(SELECT COUNT(*) + 1 FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND %s > ?) as overall_rank,
+		(SELECT COUNT(*) FROM leaderboard WHERE COALESCE(realm, 'x3') = ? AND raid_id = ? AND boss_id = ? AND %s > 0) as overall_total;`,
 		valField, valField, valField, valField, valField)
 
 	val := p.Dps
@@ -170,14 +173,14 @@ func (s *LeaderboardStorage) GetPlayerRank(raid, boss int, p models.PlayerReport
 		val = p.Hps
 	}
 	err := s.db.QueryRow(query,
-		raid, boss, p.ClassID, p.SpecID, p.Ilvl, val, // ilvl_rank
-		raid, boss, p.ClassID, p.SpecID, p.Ilvl, // ilvl_total
-		raid, boss, p.ClassID, p.SpecID, val, // spec_rank
-		raid, boss, p.ClassID, p.SpecID, // spec_total
-		raid, boss, p.ClassID, val, // class_rank
-		raid, boss, p.ClassID, // class_total
-		raid, boss, val, // overall_rank
-		raid, boss, // overall_total
+		realm, raid, boss, p.ClassID, p.SpecID, p.Ilvl, val, // ilvl_rank
+		realm, raid, boss, p.ClassID, p.SpecID, p.Ilvl, // ilvl_total
+		realm, raid, boss, p.ClassID, p.SpecID, val, // spec_rank
+		realm, raid, boss, p.ClassID, p.SpecID, // spec_total
+		realm, raid, boss, p.ClassID, val, // class_rank
+		realm, raid, boss, p.ClassID, // class_total
+		realm, raid, boss, val, // overall_rank
+		realm, raid, boss, // overall_total
 	).Scan(&ilvlRank, &ilvlTotal, &specRank, &specTotal, &classRank, &classTotal, &overallRank, &overallTotal)
 	if err != nil {
 		return p, err

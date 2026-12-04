@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"LazyCatBot/internal/models"
 	"database/sql"
 	"io"
 	"log/slog"
@@ -143,6 +144,52 @@ func TestGetBossTopRangeAggregatesHistory(t *testing.T) {
 	}
 	if len(players) != 2 || players[0].Name != "Alice" || players[0].Dps != 900 {
 		t.Fatalf("all-time top = %+v, want Alice 900", players)
+	}
+}
+
+func TestGetPlayerRankFiltersRealm(t *testing.T) {
+	db := newLeaderboardTestDB(t)
+	store := NewLeaderboardStorage(db, testLogger())
+
+	rows := []struct {
+		name  string
+		realm string
+		ilvl  int
+		dps   int
+	}{
+		{"Димапотняк", "x3", 263, 27029},
+		{"Азай", "x5", 300, 28414},
+	}
+	for _, r := range rows {
+		if _, err := db.Exec(`INSERT INTO leaderboard
+			(raid_id, boss_id, class_id, spec_id, player_name, ilvl, guild_id, zodiac, category, t4, set_pieces, role, dps, hps, realm)
+			VALUES (30, 11, 2, 2, ?, ?, 0, 0, 0, 0, '', 'dps', ?, 0, ?)`,
+			r.name, r.ilvl, r.dps, r.realm); err != nil {
+			t.Fatalf("insert leaderboard: %v", err)
+		}
+	}
+
+	// Same class/spec exists on both realms; ranking must only count the
+	// player's own realm, so the x3 player is first despite a higher x5 parse.
+	p, err := store.GetPlayerRank("x3", 30, 11, models.PlayerReport{
+		Name: "Димапотняк", ClassID: 2, SpecID: 2, Ilvl: 263, Dps: 27029,
+	}, "dps")
+	if err != nil {
+		t.Fatalf("GetPlayerRank x3: %v", err)
+	}
+	if p.SpecRank != 1 || p.ClassRank != 1 || p.OverallRank != 1 || p.IlvlRank != 1 {
+		t.Fatalf("x3 rank = spec %d class %d overall %d ilvl %d, want all 1",
+			p.SpecRank, p.ClassRank, p.OverallRank, p.IlvlRank)
+	}
+
+	p, err = store.GetPlayerRank("x5", 30, 11, models.PlayerReport{
+		Name: "Димапотняк", ClassID: 2, SpecID: 2, Ilvl: 263, Dps: 27029,
+	}, "dps")
+	if err != nil {
+		t.Fatalf("GetPlayerRank x5: %v", err)
+	}
+	if p.SpecRank != 2 {
+		t.Fatalf("x5 spec rank = %d, want 2", p.SpecRank)
 	}
 }
 

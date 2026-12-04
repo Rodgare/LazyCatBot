@@ -63,7 +63,7 @@ func (h *BotHandler) SendBossRanking(s *discordgo.Session, i *discordgo.Interact
 	}
 
 	for j := range players {
-		p, err := h.LbStore.GetPlayerRank(raidID, bossID, players[j], role)
+		p, err := h.LbStore.GetPlayerRank(targetSub.Realm, raidID, bossID, players[j], role)
 		if err == nil {
 			players[j] = p
 		}
