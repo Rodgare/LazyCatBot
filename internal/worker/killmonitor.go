@@ -642,80 +642,96 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 			}
 		}
 
-		realm := w.cfg.DefaultRealm
-		w.killApiLimiter.Wait()
-		latestRuns, err := w.sirusClient.GetLatestMythicRuns(realm)
-		if err != nil {
-			w.logger.Error("[KillMonitor] GetLatestMythicRuns err", "error", err)
-			continue
+		// Poll every realm that currently has tracked players/guilds, so realms
+		// with mythic+ (e.g. x5) report runs just like the default realm.
+		realms := make([]string, 0, len(w.cfg.Realms))
+		seenRealms := make(map[string]bool)
+		for key := range allTrackedPlayers {
+			if key.Realm != "" && !seenRealms[key.Realm] {
+				seenRealms[key.Realm] = true
+				realms = append(realms, key.Realm)
+			}
 		}
+		if len(realms) == 0 {
+			realms = []string{w.cfg.DefaultRealm}
+		}
+		sort.Strings(realms)
 
-		//[runID][channelID] = MythicReport
-		matchedRuns := make(map[int]map[string]models.MythicReport)
-
-		for _, run := range latestRuns.Data {
-			if run.DateTime < monitorStartTime {
+		for _, realm := range realms {
+			w.killApiLimiter.Wait()
+			latestRuns, err := w.sirusClient.GetLatestMythicRuns(realm)
+			if err != nil {
+				w.logger.Error("[KillMonitor] GetLatestMythicRuns err", "error", err, "realm", realm)
 				continue
 			}
 
-			var (
-				report models.MythicReport
-				mapped bool
-			)
-			for _, player := range run.Members {
-				playerKey := storage.TrackedPlayerKey{
-					PlayerID: player.MemberGUID,
-					Realm:    realm,
-				}
-				channels, ok := allTrackedPlayers[playerKey]
-				if !ok {
+			//[runID][channelID] = MythicReport
+			matchedRuns := make(map[int]map[string]models.MythicReport)
+
+			for _, run := range latestRuns.Data {
+				if run.DateTime < monitorStartTime {
 					continue
 				}
-				if !mapped {
-					report = run.ToReport()
-					report.Realm = realm
-					mapped = true
-				}
-				if matchedRuns[run.ID] == nil {
-					matchedRuns[run.ID] = make(map[string]models.MythicReport)
-				}
-				for channel := range channels {
-					matchedRuns[run.ID][channel] = report
-				}
-			}
-		}
 
-		for runID, channelReports := range matchedRuns {
-			channels := make(map[string]bool, len(channelReports))
-			var report models.MythicReport
-
-			for chID, rep := range channelReports {
-				channels[chID] = true
-				report = rep
+				var (
+					report models.MythicReport
+					mapped bool
+				)
+				for _, player := range run.Members {
+					playerKey := storage.TrackedPlayerKey{
+						PlayerID: player.MemberGUID,
+						Realm:    realm,
+					}
+					channels, ok := allTrackedPlayers[playerKey]
+					if !ok {
+						continue
+					}
+					if !mapped {
+						report = run.ToReport()
+						report.Realm = realm
+						mapped = true
+					}
+					if matchedRuns[run.ID] == nil {
+						matchedRuns[run.ID] = make(map[string]models.MythicReport)
+					}
+					for channel := range channels {
+						matchedRuns[run.ID][channel] = report
+					}
+				}
 			}
 
-			select {
-			case <-ctx.Done():
-				return
-			default:
+			for runID, channelReports := range matchedRuns {
+				channels := make(map[string]bool, len(channelReports))
+				var report models.MythicReport
+
+				for chID, rep := range channelReports {
+					channels[chID] = true
+					report = rep
+				}
+
+				select {
+				case <-ctx.Done():
+					return
+				default:
+				}
+				title := report.Name
+				if title != "" && report.KeystoneLevel > 0 {
+					title = fmt.Sprintf("%s +%d", title, report.KeystoneLevel)
+				}
+				killTime := ""
+				if report.DateTime > 0 {
+					killTime = time.Unix(int64(report.DateTime), 0).In(time.FixedZone("MSK", 3*3600)).Format("02.01 15:04")
+				}
+				w.enqueueJob(KillJob{
+					KillID:       runID,
+					Realm:        realm,
+					Channels:     channels,
+					MythicReport: &report,
+					Type:         "myth",
+					Title:        title,
+					KillTime:     killTime,
+				})
 			}
-			title := report.Name
-			if title != "" && report.KeystoneLevel > 0 {
-				title = fmt.Sprintf("%s +%d", title, report.KeystoneLevel)
-			}
-			killTime := ""
-			if report.DateTime > 0 {
-				killTime = time.Unix(int64(report.DateTime), 0).In(time.FixedZone("MSK", 3*3600)).Format("02.01 15:04")
-			}
-			w.enqueueJob(KillJob{
-				KillID:       runID,
-				Realm:        realm,
-				Channels:     channels,
-				MythicReport: &report,
-				Type:         "myth",
-				Title:        title,
-				KillTime:     killTime,
-			})
 		}
 
 		select {
