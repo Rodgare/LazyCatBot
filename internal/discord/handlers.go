@@ -576,15 +576,32 @@ func (h *BotHandler) HandleMenuCommand(s *discordgo.Session, i *discordgo.Intera
 }
 
 func (h *BotHandler) HandleTopMCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	// Acknowledge immediately: building the boss menus reads the shared single
+	// SQLite connection, which can be busy with a background sync. Without an
+	// early ACK Discord shows "Ошибка взаимодействия" after 3 seconds.
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+	}); err != nil {
+		h.Logger.Error("top: defer interaction error", "error", err)
+		return
+	}
+
+	reply := func(content string, components []discordgo.MessageComponent) {
+		edit := &discordgo.WebhookEdit{}
+		if content != "" {
+			edit.Content = &content
+		}
+		if components != nil {
+			edit.Components = &components
+		}
+		if _, err := s.InteractionResponseEdit(i.Interaction, edit); err != nil {
+			h.Logger.Error("top: edit interaction error", "error", err)
+		}
+	}
+
 	subs, err := h.SubStore.GetGuildSubsByChannel(i.ChannelID)
 	if err != nil || len(subs) == 0 {
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "❌ В этом канале не настроено отслеживание гильдий.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
+		reply("❌ В этом канале не настроено отслеживание гильдий.", nil)
 		return
 	}
 
@@ -592,37 +609,34 @@ func (h *BotHandler) HandleTopMCommand(s *discordgo.Session, i *discordgo.Intera
 	actualRaids, err := h.arStore.GetActualRaids(realm)
 	if err != nil {
 		h.Logger.Error("Error getting actual raids", "error", err)
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "❌ Ошибка при получении актуальных рейдов из базы данных.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
+		reply("❌ Ошибка при получении актуальных рейдов из базы данных.", nil)
 		return
 	}
 
 	if len(actualRaids) == 0 {
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "📭 Список актуальных рейдов пуст",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
+		reply("📭 Список актуальных рейдов пуст", nil)
 		return
 	}
 
 	var raidIDs []int
 	bossesByRaid := make(map[int][]int)
 	seenRaids := make(map[int]bool)
+	seenBosses := make(map[int]map[int]bool)
 
 	for _, ar := range actualRaids {
 		if !seenRaids[ar.RaidID] {
 			seenRaids[ar.RaidID] = true
 			raidIDs = append(raidIDs, ar.RaidID)
 		}
-		bossesByRaid[ar.RaidID] = append(bossesByRaid[ar.RaidID], ar.BossID)
+		// Duplicate (raid, boss) rows would produce duplicate select-option
+		// values, which Discord rejects.
+		if seenBosses[ar.RaidID] == nil {
+			seenBosses[ar.RaidID] = make(map[int]bool)
+		}
+		if !seenBosses[ar.RaidID][ar.BossID] {
+			seenBosses[ar.RaidID][ar.BossID] = true
+			bossesByRaid[ar.RaidID] = append(bossesByRaid[ar.RaidID], ar.BossID)
+		}
 	}
 
 	var rows []discordgo.MessageComponent
@@ -683,13 +697,11 @@ func (h *BotHandler) HandleTopMCommand(s *discordgo.Session, i *discordgo.Intera
 			break
 		}
 	}
-	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content:    "🏆 **Выберите босса и роль** — период рейтинга выберете следующим шагом (2 КД бесплатно, 4 КД и всё время — с премиумом):",
-			Components: rows,
-		},
-	})
+	if len(rows) == 0 {
+		reply("📭 Список актуальных боссов пуст", nil)
+		return
+	}
+	reply("🏆 **Выберите босса и роль** — период рейтинга выберете следующим шагом (2 КД бесплатно, 4 КД и всё время — с премиумом):", rows)
 }
 
 func (h *BotHandler) HandleTopMMythicCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
