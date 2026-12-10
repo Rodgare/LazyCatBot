@@ -31,7 +31,8 @@ type Config struct {
 	MythicSeason              int
 	MythicWeekID              int
 
-	PremiumURL string
+	PremiumURL       string
+	SupportChannelID string
 
 	PremiumMonthlyUSD int
 	FreeGuildLimit    int
@@ -81,6 +82,7 @@ func LoadConfig() *Config {
 		MythicWeekID:              getIntEnv("SIRUS_MYTHIC_WEEK_ID", 0),
 
 		PremiumURL:        getStringEnv("PREMIUM_URL", os.Getenv("DONATE_URL")),
+		SupportChannelID:  os.Getenv("SUPPORT_CHANNEL_ID"),
 		PremiumMonthlyUSD: getIntEnv("PREMIUM_MONTHLY_USD", 1),
 		FreeGuildLimit:    getIntEnv("FREE_GUILD_LIMIT", 1),
 

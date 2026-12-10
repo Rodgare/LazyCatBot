@@ -105,6 +105,7 @@ func main() {
 	mythLbStore := storage.NewMythicLeaderboardStorage(db, logger)
 	premiumStore := storage.NewPremiumStore(db)
 	killHistoryStore := storage.NewKillHistoryStorage(db, logger)
+	supportStore := storage.NewSupportStorage(db)
 
 	sirusClient := sirus.NewClient(logger, appCfg.GetSirusURLs(), appCfg.SirusCookie)
 	sirusClient.SetCookieFile(appCfg.SirusCookieFile)
@@ -168,7 +169,7 @@ func main() {
 		slog.Info("Tribute webhook disabled (set TRIBUTE_API_KEY and TRIBUTE_WEBHOOK_ADDR to enable)")
 	}
 
-	dg.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsGuilds
+	dg.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsGuilds | discordgo.IntentsDirectMessages
 
 	h := discord.NewHandler(sirusClient, lbStore, subStore, pSubStore, gmStore, arStore, mythLbStore, logger)
 	h.AdminUserID = appCfg.AdminUserID
@@ -179,6 +180,8 @@ func main() {
 	h.KillHistory = killHistoryStore
 	h.CharacterCache = ccStore
 	h.Reporter = discordReporter
+	h.SupportStore = supportStore
+	h.SupportChannel = appCfg.SupportChannelID
 	h.PremiumPricing = discord.PremiumPricing{
 		MonthlyUSD: appCfg.PremiumMonthlyUSD,
 	}
@@ -248,6 +251,29 @@ func main() {
 		{
 			Name:        "help",
 			Description: "Показать справку по боту",
+		},
+		{
+			Name:        "support",
+			Description: "Связаться с разработчиком — ответ придёт в ЛС от бота",
+		},
+		{
+			Name:                     "reply",
+			Description:              "Ответить пользователю по заявке (только разработчик)",
+			DefaultMemberPermissions: &manageChannelsPerm,
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Name:        "id",
+					Description: "Номер заявки",
+					Type:        discordgo.ApplicationCommandOptionInteger,
+					Required:    true,
+				},
+				{
+					Name:        "text",
+					Description: "Текст ответа",
+					Type:        discordgo.ApplicationCommandOptionString,
+					Required:    true,
+				},
+			},
 		},
 		{
 			Name:        "list",

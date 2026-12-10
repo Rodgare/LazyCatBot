@@ -30,6 +30,8 @@ type BotHandler struct {
 	KillHistory    *storage.KillHistoryStorage
 	CharacterCache *storage.CharacterCacheStorage
 	Reporter       *DiscordReporter
+	SupportStore   *storage.SupportStorage
+	SupportChannel string
 }
 
 func NewHandler(
@@ -119,6 +121,11 @@ func (h *BotHandler) respondAutocomplete(s *discordgo.Session, i *discordgo.Inte
 
 func (h *BotHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ModalSubmitData()
+
+	if data.CustomID == "support_submit" {
+		h.handleSupportSubmit(s, i)
+		return
+	}
 
 	if data.CustomID == "confirm_remove_channel" {
 		if err := h.SubStore.RemoveChannelData(i.ChannelID); err != nil {
@@ -248,6 +255,11 @@ func (h *BotHandler) HandleButtons(s *discordgo.Session, i *discordgo.Interactio
 
 	if data.CustomID == "open_menu" {
 		h.HandleMenuCommand(s, i)
+		return
+	}
+
+	if data.CustomID == "support_open" {
+		h.openSupportModal(s, i)
 		return
 	}
 
@@ -474,6 +486,7 @@ func (h *BotHandler) HandlePanelCommand(s *discordgo.Session, i *discordgo.Inter
 					discordgo.Button{Label: "🏆 Топ", Style: discordgo.SecondaryButton, CustomID: "panel_top"},
 					discordgo.Button{Label: "🌀 Мифик", Style: discordgo.SecondaryButton, CustomID: "panel_topm"},
 					discordgo.Button{Label: "🐾 Премиум", Style: discordgo.SuccessButton, CustomID: "premium_open"},
+					discordgo.Button{Label: "✉️ Разработчик", Style: discordgo.SecondaryButton, CustomID: "support_open"},
 				}},
 			},
 		},
@@ -909,13 +922,25 @@ func (h *BotHandler) HandleSlashCommands(s *discordgo.Session, i *discordgo.Inte
 							"**/profile** — Профиль игрока по киллам и рейдам (премиум).\n" +
 							"**/list** — Список отслеживаемых гильдий в данном канале.\n" +
 							"**/listcats** — Список отслеживаемых игроков в данном канале.\n" +
+							"**/support** — Связаться с разработчиком. Ответ придёт в личные сообщения от бота.\n" +
 							"**/removechannel** — Полностью убрать этот канал из отслеживания (гильдии, игроки, отчёты). Требует права Управление каналами.\n" +
 							"**/help** — Показать это сообщение.\n",
 						Color: 0xf1c40f,
 					},
 				},
+				Components: []discordgo.MessageComponent{
+					discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+						discordgo.Button{Label: "✉️ Связаться с разработчиком", Style: discordgo.PrimaryButton, CustomID: "support_open"},
+					}},
+				},
 			},
 		})
+
+	case "support":
+		h.HandleSupportCommand(s, i)
+
+	case "reply":
+		h.HandleReplyCommand(s, i)
 
 	case "removechannel":
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
