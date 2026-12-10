@@ -106,7 +106,7 @@ func main() {
 	premiumStore := storage.NewPremiumStore(db)
 	killHistoryStore := storage.NewKillHistoryStorage(db, logger)
 
-	sirusClient := sirus.NewClient(logger, appCfg.GetSirusURLs())
+	sirusClient := sirus.NewClient(logger, appCfg.GetSirusURLs(), appCfg.SirusCookie)
 	discordReporter := discord.NewDiscordReporter(dg)
 
 	killWorker := worker.NewWorker(

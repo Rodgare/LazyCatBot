@@ -3,6 +3,7 @@ package sirus
 import (
 	"LazyCatBot/internal/models"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,13 +12,26 @@ import (
 	"time"
 )
 
+// ErrUnauthorized means Sirus rejected the request (HTTP 401/403). Some
+// endpoints (e.g. challenge runlogs) require a logged-in session cookie, so
+// callers should degrade gracefully instead of retrying.
+var ErrUnauthorized = errors.New("sirus: unauthorized")
+
+// IsUnauthorized reports whether err is an auth rejection from Sirus.
+func IsUnauthorized(err error) bool {
+	return errors.Is(err, ErrUnauthorized)
+}
+
 type Client struct {
 	logger        *slog.Logger
 	sirusBaseURLs []string
+	cookie        string
 	httpClient    *http.Client
 }
 
-func NewClient(logger *slog.Logger, sirusBaseURLs []string) *Client {
+// NewClient builds a Sirus API client. cookie is the raw Cookie header value
+// (e.g. from a logged-in browser session); pass "" to send no cookie.
+func NewClient(logger *slog.Logger, sirusBaseURLs []string, cookie string) *Client {
 	var cleaned []string
 	for _, u := range sirusBaseURLs {
 		trimmed := strings.TrimRight(strings.TrimSpace(u), "/")
@@ -32,6 +46,7 @@ func NewClient(logger *slog.Logger, sirusBaseURLs []string) *Client {
 	return &Client{
 		logger:        logger,
 		sirusBaseURLs: cleaned,
+		cookie:        strings.TrimSpace(cookie),
 		httpClient:    &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -334,6 +349,9 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LazyCatBot/1.0")
 		req.Header.Set("Accept", "application/json")
+		if c.cookie != "" {
+			req.Header.Set("Cookie", c.cookie)
+		}
 
 		backoff := time.Second
 		for try := 1; try <= 3; try++ {
@@ -344,6 +362,12 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 				time.Sleep(backoff)
 				backoff *= 2
 				continue
+			}
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				resp.Body.Close()
+				// Auth failures are not transient; retrying only adds latency
+				// and log noise. Let the caller decide how to degrade.
+				return fmt.Errorf("%w: status %d (%s)", ErrUnauthorized, resp.StatusCode, fullURL)
 			}
 			if resp.StatusCode != http.StatusOK {
 				lastErr = fmt.Errorf("API returned status: %d", resp.StatusCode)

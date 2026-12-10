@@ -910,13 +910,22 @@ func (w *Worker) processMythicRuns(job KillJob) {
 		w.apiLimiter.Wait()
 		runDetails, err := w.sirusClient.FetchMythicRunDetails(job.Realm, job.KillID)
 		if err != nil {
-			w.logger.Error("[Processor] Fetch Mythic Run Details err", "error", err)
-			return
-		}
-		job.MythicReport.Enrich(runDetails)
+			if sirus.IsUnauthorized(err) {
+				// Runlog now needs a logged-in Sirus session (SIRUS_COOKIE).
+				// Post the latest-runs summary without combat details instead
+				// of dropping the report.
+				w.logger.Warn("[Processor] Run log requires auth, posting without combat details",
+					"realm", job.Realm, "run_id", job.KillID)
+			} else {
+				w.logger.Error("[Processor] Fetch Mythic Run Details err", "error", err,
+					"realm", job.Realm, "run_id", job.KillID)
+			}
+		} else {
+			job.MythicReport.Enrich(runDetails)
 
-		if job.MythicReport.HasCombatDetails() {
-			job.MythicReport.ApplyCombat(runDetails)
+			if job.MythicReport.HasCombatDetails() {
+				job.MythicReport.ApplyCombat(runDetails)
+			}
 		}
 	}
 	w.enrichMythicCharacters(job)

@@ -12,6 +12,7 @@ type Config struct {
 	IsDebug         bool
 	AdminUserID     string
 	SirusBaseURLs   []string
+	SirusCookie     string
 	DefaultRealm    string
 	Realms          []string
 	SecondaryRealms []string
@@ -52,6 +53,7 @@ func LoadConfig() *Config {
 		IsDebug:         isDebug,
 		AdminUserID:     os.Getenv("ADMIN_USER_ID"),
 		SirusBaseURLs:   cleanedURLs,
+		SirusCookie:     os.Getenv("SIRUS_COOKIE"),
 		DefaultRealm:    getDefaultRealm(),
 		Realms:          getStringListEnv("SIRUS_REALMS", []string{"x3", "x5"}),
 		SecondaryRealms: getStringListEnv("SIRUS_SECONDARY_REALMS", []string{"x5", "x3"}),

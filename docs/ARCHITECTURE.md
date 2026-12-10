@@ -84,6 +84,7 @@ older than `freeJobMaxWait` (45s) is forced next to prevent starvation.
 | `DEBUG` | `"true"` enables debug + console logs; disables `GuildCreate` |
 | `DEBUG_CHANNEL_ID`, `ADMIN_USER_ID` | debug channel, admin commands |
 | `SIRUS_BASE_URLS` | csv, default `https://sirus.su` |
+| `SIRUS_COOKIE` | raw `Cookie` header for authenticated endpoints (challenge runlogs); empty = summary-only mythic reports |
 | `SIRUS_REALM` | default realm, `x3` |
 | `SIRUS_REALMS` | tracked realms, default `x3,x5` |
 | `SIRUS_SECONDARY_REALMS` | realms parsed for current raids only, default `x5,x3` |
