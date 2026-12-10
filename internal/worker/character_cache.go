@@ -53,6 +53,11 @@ func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 		default:
 		}
 
+		if !w.waitSirusCooldown(ctx) {
+			w.logger.Info("[CharacterCacheUpdater] Processor stopped")
+			return
+		}
+
 		refreshed := 0
 		rateLimited := false
 

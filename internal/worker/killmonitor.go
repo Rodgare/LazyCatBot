@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -454,6 +455,31 @@ const killPollWindowSeconds = 90
 
 const killPollWindow = killPollWindowSeconds * time.Second
 
+// sirusCooldown reports the remaining Sirus 429 cooldown, if the client
+// exposes one (it does in production; test doubles may not).
+func (w *Worker) sirusCooldown() time.Duration {
+	if c, ok := w.sirusClient.(interface{ CooldownRemaining() time.Duration }); ok {
+		return c.CooldownRemaining()
+	}
+	return 0
+}
+
+// waitSirusCooldown pauses the calling worker until the shared 429 cooldown
+// expires. It returns false if ctx is cancelled first so loops can exit.
+func (w *Worker) waitSirusCooldown(ctx context.Context) bool {
+	d := w.sirusCooldown()
+	if d <= 0 {
+		return true
+	}
+	w.logger.Warn("Sirus rate limit cooldown active, pausing worker", "remaining", d.Round(time.Second))
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
 func (w *Worker) prepareGuildPollLimiter(guildCount int) {
 	if guildCount <= 1 {
 		w.killApiLimiter = NewRateLimiter(1000, 1)
@@ -482,6 +508,11 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 			w.logger.Info("[KillMonitor] Guild monitor stopped")
 			return
 		default:
+		}
+
+		if !w.waitSirusCooldown(ctx) {
+			w.logger.Info("[KillMonitor] Guild monitor stopped")
+			return
 		}
 
 		started := time.Now()
@@ -537,6 +568,11 @@ func (w *Worker) PlayerKillMonitor(ctx context.Context) {
 			w.logger.Info("[KillMonitor] Player monitor stopped")
 			return
 		default:
+		}
+
+		if !w.waitSirusCooldown(ctx) {
+			w.logger.Info("[KillMonitor] Player monitor stopped")
+			return
 		}
 
 		players, err := w.pSubStore.GetTrackedPlayers()
@@ -596,6 +632,11 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 			w.logger.Info("[KillMonitor] Mythic Runs Monitor stopped")
 			return
 		default:
+		}
+
+		if !w.waitSirusCooldown(ctx) {
+			w.logger.Info("[KillMonitor] Mythic Runs Monitor stopped")
+			return
 		}
 
 		allTrackedPlayers := make(map[storage.TrackedPlayerKey]map[string]bool)
@@ -1042,18 +1083,31 @@ func (w *Worker) getGuildKills(data map[storage.TrackedGuildKey][]string) (map[i
 	const workers = 6
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
+	var rateLimited atomic.Bool
 
 	for _, key := range keys {
+		if rateLimited.Load() {
+			break
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(key storage.TrackedGuildKey) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
+			if rateLimited.Load() {
+				return
+			}
 			channels := data[key]
 			w.killApiLimiter.Wait()
 			gKills, err := w.sirusClient.FetchGuildLatestBossKills(key.Realm, key.GuildID)
 			if err != nil {
+				if sirus.IsRateLimited(err) {
+					if rateLimited.CompareAndSwap(false, true) {
+						w.logger.Warn("[KillMonitor] Guild poll paused, Sirus rate limited", "guild_id", key.GuildID, "realm", key.Realm)
+					}
+					return
+				}
 				w.logger.Error("[KillMonitor] Fetch Guild Latest BossKills err", "error", err, "guild_id", key.GuildID, "realm", key.Realm)
 				return
 			}
@@ -1096,18 +1150,31 @@ func (w *Worker) getPlayerKills(data map[storage.TrackedPlayerKey][]string) (map
 	const workers = 6
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
+	var rateLimited atomic.Bool
 
 	for _, key := range keys {
+		if rateLimited.Load() {
+			break
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(key storage.TrackedPlayerKey) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
+			if rateLimited.Load() {
+				return
+			}
 			channels := data[key]
 			w.apiLimiter.Wait()
 			pKills, err := w.sirusClient.FetchPlayerLastActions(key.Realm, key.PlayerID)
 			if err != nil || pKills == nil {
+				if sirus.IsRateLimited(err) {
+					if rateLimited.CompareAndSwap(false, true) {
+						w.logger.Warn("[KillMonitor] Player poll paused, Sirus rate limited", "player_id", key.PlayerID, "realm", key.Realm)
+					}
+					return
+				}
 				w.logger.Error("[KillMonitor] pKills is nil or Fetch Player Latest BossKills err", "error", err, "player_id", key.PlayerID, "realm", key.Realm)
 				return
 			}

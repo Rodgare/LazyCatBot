@@ -96,6 +96,15 @@ func (c *Client) cooldownRemaining() time.Duration {
 	return time.Until(until)
 }
 
+// CooldownRemaining reports how long the current 429 cooldown has left. Zero
+// means requests are allowed again. Workers use it to pause whole poll cycles.
+func (c *Client) CooldownRemaining() time.Duration {
+	if d := c.cooldownRemaining(); d > 0 {
+		return d
+	}
+	return 0
+}
+
 func (c *Client) setCooldown(d time.Duration) {
 	if d <= 0 {
 		return

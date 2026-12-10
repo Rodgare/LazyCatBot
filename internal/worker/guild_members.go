@@ -15,6 +15,11 @@ func (w *Worker) GuildMembersUpdater(ctx context.Context) {
 		default:
 		}
 
+		if !w.waitSirusCooldown(ctx) {
+			w.logger.Info("[GuildMembersUpdater] Processor stopped")
+			return
+		}
+
 		guildsToUpdate, err := w.subStore.GetTrackedGuilds()
 		if err != nil {
 			w.logger.Error("Getting tracked guilds err", "error", err)

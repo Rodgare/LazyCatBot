@@ -32,6 +32,10 @@ func (w *Worker) StartLeaderboardSyncOnStart() {
 }
 
 func (w *Worker) syncRealm(r string, force bool) {
+	if d := w.sirusCooldown(); d > 0 {
+		w.logger.Warn("Leaderboard sync skipped, Sirus rate limited", "realm", r, "remaining", d.Round(time.Second))
+		return
+	}
 	syncDate := time.Now().In(time.FixedZone("MSK", 3*3600)).Format("2006-01-02")
 	weekFrom, _ := w.sirusClient.GetSirusDates()
 
@@ -88,6 +92,10 @@ func (w *Worker) syncRealm(r string, force bool) {
 					role := sirus.GetRoleString(classID, specID)
 					players, complete, err := w.sirusClient.FetchLeaderboard(r, raid.Order, bossID, classID, specID, role)
 					if err != nil {
+						if sirus.IsRateLimited(err) {
+							l.Warn("Leaderboard sync paused, Sirus rate limited", "error", err)
+							return
+						}
 						l.Error("Fetch leaderboard error", "error", err)
 						time.Sleep(2 * time.Second)
 						continue

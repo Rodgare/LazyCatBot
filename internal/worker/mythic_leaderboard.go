@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"LazyCatBot/internal/sirus"
 	"time"
 )
 
@@ -24,10 +25,18 @@ func (w *Worker) StartMythicLeaderboardSync() {
 		realms = []string{"x3", "x5"}
 	}
 	for _, realm := range realms {
+		if d := w.sirusCooldown(); d > 0 {
+			w.logger.Warn("Mythic leaderboard sync skipped, Sirus rate limited", "realm", realm, "remaining", d.Round(time.Second))
+			continue
+		}
 		w.logger.Info("Start parsing mythic challenge scores leaderboard", "realm", realm, "season", configuredSeason, "week_id", weekID)
 
 		players, season, err := w.sirusClient.FetchChallengeScores(realm, configuredSeason, weekID)
 		if err != nil {
+			if sirus.IsRateLimited(err) {
+				w.logger.Warn("Mythic leaderboard sync paused, Sirus rate limited", "error", err, "realm", realm)
+				continue
+			}
 			w.logger.Error("Fetch challenge scores error", "error", err, "realm", realm)
 			continue
 		}
