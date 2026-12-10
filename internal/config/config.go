@@ -13,6 +13,7 @@ type Config struct {
 	AdminUserID        string
 	SirusBaseURLs      []string
 	SirusCookie        string
+	SirusCookieFile    string
 	SirusMinIntervalMs int
 	DefaultRealm       string
 	Realms             []string
@@ -55,6 +56,7 @@ func LoadConfig() *Config {
 		AdminUserID:        os.Getenv("ADMIN_USER_ID"),
 		SirusBaseURLs:      cleanedURLs,
 		SirusCookie:        os.Getenv("SIRUS_COOKIE"),
+		SirusCookieFile:    os.Getenv("SIRUS_COOKIE_FILE"),
 		SirusMinIntervalMs: getIntEnv("SIRUS_MIN_INTERVAL_MS", 2000),
 		DefaultRealm:       getDefaultRealm(),
 		Realms:             getStringListEnv("SIRUS_REALMS", []string{"x3", "x5"}),

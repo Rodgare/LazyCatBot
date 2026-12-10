@@ -107,7 +107,21 @@ func main() {
 	killHistoryStore := storage.NewKillHistoryStorage(db, logger)
 
 	sirusClient := sirus.NewClient(logger, appCfg.GetSirusURLs(), appCfg.SirusCookie)
+	sirusClient.SetCookieFile(appCfg.SirusCookieFile)
 	sirusClient.SetMinInterval(time.Duration(appCfg.SirusMinIntervalMs) * time.Millisecond)
+	if appCfg.SirusCookie != "" || appCfg.SirusCookieFile != "" {
+		if err := sirusClient.CheckSession(); err != nil {
+			if sirus.IsUnauthorized(err) {
+				slog.Error("Sirus session cookie is missing or expired: authenticated endpoints (kill/mythic details) will return 401. Update SIRUS_COOKIE or SIRUS_COOKIE_FILE.", "error", err)
+			} else {
+				slog.Warn("Sirus session check failed", "error", err)
+			}
+		} else {
+			slog.Info("Sirus session cookie is valid")
+		}
+	} else {
+		slog.Warn("SIRUS_COOKIE is not set: authenticated Sirus endpoints (kill/mythic details) will fail with 401")
+	}
 	discordReporter := discord.NewDiscordReporter(dg)
 
 	killWorker := worker.NewWorker(

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,8 +38,11 @@ func IsRateLimited(err error) bool {
 type Client struct {
 	logger        *slog.Logger
 	sirusBaseURLs []string
-	cookie        string
 	httpClient    *http.Client
+
+	cookieMu   sync.Mutex
+	cookies    map[string]string
+	cookieFile string
 
 	cooldownMu    sync.Mutex
 	cooldownUntil time.Time
@@ -64,7 +69,7 @@ func NewClient(logger *slog.Logger, sirusBaseURLs []string, cookie string) *Clie
 	return &Client{
 		logger:        logger,
 		sirusBaseURLs: cleaned,
-		cookie:        strings.TrimSpace(cookie),
+		cookies:       parseCookieHeader(cookie),
 		httpClient:    &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -74,6 +79,37 @@ func normalizeRealm(realm string) string {
 		return "x3"
 	}
 	return realm
+}
+
+func parseCookieHeader(raw string) map[string]string {
+	m := make(map[string]string)
+	for _, part := range strings.Split(raw, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			m[name] = value
+		}
+	}
+	return m
+}
+
+func formatCookieHeader(m map[string]string) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+m[k])
+	}
+	return strings.Join(parts, "; ")
 }
 
 // maxCooldownWait is how long a single request is willing to sleep waiting for
@@ -87,6 +123,108 @@ func (c *Client) SetMinInterval(d time.Duration) {
 	c.requestMu.Lock()
 	c.minInterval = d
 	c.requestMu.Unlock()
+}
+
+// SetCookieFile points the client at a file containing the raw Cookie header.
+// It is loaded now and re-read before requests, and refreshed cookies are
+// written back to it, so an expired session can be replaced without a restart.
+func (c *Client) SetCookieFile(path string) {
+	path = strings.TrimSpace(path)
+	c.cookieMu.Lock()
+	c.cookieFile = path
+	c.cookieMu.Unlock()
+	c.reloadCookieFile()
+}
+
+// reloadCookieFile merges the current file contents into the in-memory cookies.
+func (c *Client) reloadCookieFile() {
+	c.cookieMu.Lock()
+	file := c.cookieFile
+	c.cookieMu.Unlock()
+	if file == "" {
+		return
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return
+	}
+	loaded := parseCookieHeader(string(b))
+	if len(loaded) == 0 {
+		return
+	}
+	c.cookieMu.Lock()
+	for k, v := range loaded {
+		c.cookies[k] = v
+	}
+	c.cookieMu.Unlock()
+}
+
+// currentCookie returns the Cookie header value: the file wins when set, so a
+// freshly written cookie takes effect immediately.
+func (c *Client) currentCookie() string {
+	c.reloadCookieFile()
+	c.cookieMu.Lock()
+	defer c.cookieMu.Unlock()
+	return formatCookieHeader(c.cookies)
+}
+
+// absorbSetCookies stores refreshed cookies (e.g. a renewed Laravel session
+// from the remember_web cookie) and persists them back to the cookie file.
+func (c *Client) absorbSetCookies(resp *http.Response) {
+	raws := resp.Header.Values("Set-Cookie")
+	if len(raws) == 0 {
+		return
+	}
+	changed := false
+	c.cookieMu.Lock()
+	for _, raw := range raws {
+		pair := raw
+		if i := strings.IndexByte(pair, ';'); i >= 0 {
+			pair = pair[:i]
+		}
+		name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		low := strings.ToLower(raw)
+		if value == "" || strings.Contains(low, "max-age=0") || strings.Contains(low, "1970 00:00:00") {
+			if _, exists := c.cookies[name]; exists {
+				delete(c.cookies, name)
+				changed = true
+			}
+			continue
+		}
+		if c.cookies[name] != value {
+			c.cookies[name] = value
+			changed = true
+		}
+	}
+	header := formatCookieHeader(c.cookies)
+	file := c.cookieFile
+	c.cookieMu.Unlock()
+
+	if changed && file != "" {
+		// Write-then-rename so a concurrent reader never sees a partial file.
+		tmp := file + ".tmp"
+		if err := os.WriteFile(tmp, []byte(header), 0o600); err != nil {
+			c.logger.Warn("Cannot persist Sirus cookie file", "path", file, "error", err)
+			return
+		}
+		if err := os.Rename(tmp, file); err != nil {
+			c.logger.Warn("Cannot replace Sirus cookie file", "path", file, "error", err)
+		}
+	}
+}
+
+// CheckSession verifies that the configured session cookie is valid. Returns
+// ErrUnauthorized when the cookie is missing or expired.
+func (c *Client) CheckSession() error {
+	var raw json.RawMessage
+	return c.makeRequest("/api/v2/data", &raw)
 }
 
 func (c *Client) cooldownRemaining() time.Duration {
@@ -438,8 +576,8 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LazyCatBot/1.0")
 		req.Header.Set("Accept", "application/json")
-		if c.cookie != "" {
-			req.Header.Set("Cookie", c.cookie)
+		if ck := c.currentCookie(); ck != "" {
+			req.Header.Set("Cookie", ck)
 		}
 
 		backoff := time.Second
@@ -458,6 +596,7 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 				backoff *= 2
 				continue
 			}
+			c.absorbSetCookies(resp)
 			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				resp.Body.Close()
 				// Auth failures are not transient; retrying only adds latency

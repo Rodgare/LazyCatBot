@@ -842,7 +842,16 @@ func (w *Worker) processRaids(job KillJob) {
 			w.apiLimiter.Wait()
 			enrichedKill, err := w.sirusClient.FetchBossFightDetails(job.Realm, job.KillID)
 			if err != nil {
-				w.logger.Error("[Processor] Fetch Boss Fight Details err", "error", err)
+				switch {
+				case sirus.IsUnauthorized(err):
+					w.logger.Error("[Processor] Boss fight details require a Sirus session; set/refresh SIRUS_COOKIE (kill report skipped)",
+						"realm", job.Realm, "kill_id", job.KillID, "error", err)
+				case sirus.IsRateLimited(err):
+					w.logger.Warn("[Processor] Boss fight details rate limited (kill report skipped)",
+						"realm", job.Realm, "kill_id", job.KillID)
+				default:
+					w.logger.Error("[Processor] Fetch Boss Fight Details err", "error", err)
+				}
 				break
 			}
 
