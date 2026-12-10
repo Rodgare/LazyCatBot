@@ -107,6 +107,7 @@ func main() {
 	killHistoryStore := storage.NewKillHistoryStorage(db, logger)
 
 	sirusClient := sirus.NewClient(logger, appCfg.GetSirusURLs(), appCfg.SirusCookie)
+	sirusClient.SetMinInterval(time.Duration(appCfg.SirusMinIntervalMs) * time.Millisecond)
 	discordReporter := discord.NewDiscordReporter(dg)
 
 	killWorker := worker.NewWorker(

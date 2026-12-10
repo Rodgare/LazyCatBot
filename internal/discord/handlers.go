@@ -156,10 +156,14 @@ func (h *BotHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Intera
 
 		id, err := h.sirusClient.FetchPlayerID(realm, playerName)
 		if err != nil {
+			content := fmt.Sprintf("❌ Не удалось найти персонажа «%s» на сервере %s. Проверьте имя.", playerName, strings.ToUpper(realm))
+			if sirus.IsRateLimited(err) {
+				content = "⏳ Sirus временно ограничил запросы к API. Попробуйте добавить игрока позже."
+			}
 			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 				Type: discordgo.InteractionResponseChannelMessageWithSource,
 				Data: &discordgo.InteractionResponseData{
-					Content: fmt.Sprintf("❌ Не удалось найти персонажа «%s» на сервере %s. Проверьте имя.", playerName, strings.ToUpper(realm)),
+					Content: content,
 					Flags:   discordgo.MessageFlagsEphemeral,
 				},
 			})

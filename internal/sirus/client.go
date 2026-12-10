@@ -41,6 +41,10 @@ type Client struct {
 
 	cooldownMu    sync.Mutex
 	cooldownUntil time.Time
+
+	requestMu   sync.Mutex
+	lastRequest time.Time
+	minInterval time.Duration
 }
 
 // NewClient builds a Sirus API client. cookie is the raw Cookie header value
@@ -72,15 +76,24 @@ func normalizeRealm(realm string) string {
 	return realm
 }
 
-// waitCooldown blocks while a previously observed 429 cooldown is active, so
-// all goroutines sharing the client back off together.
-func (c *Client) waitCooldown() {
+// maxCooldownWait is how long a single request is willing to sleep waiting for
+// a 429 cooldown. Longer cooldowns fail fast so background workers skip their
+// item and interactive commands can tell the user to retry later.
+const maxCooldownWait = 5 * time.Second
+
+// SetMinInterval enforces a minimum spacing between requests across all
+// goroutines, smoothing bursts (each worker also has its own limiter).
+func (c *Client) SetMinInterval(d time.Duration) {
+	c.requestMu.Lock()
+	c.minInterval = d
+	c.requestMu.Unlock()
+}
+
+func (c *Client) cooldownRemaining() time.Duration {
 	c.cooldownMu.Lock()
 	until := c.cooldownUntil
 	c.cooldownMu.Unlock()
-	if d := time.Until(until); d > 0 {
-		time.Sleep(d)
-	}
+	return time.Until(until)
 }
 
 func (c *Client) setCooldown(d time.Duration) {
@@ -93,6 +106,18 @@ func (c *Client) setCooldown(d time.Duration) {
 		c.cooldownUntil = until
 	}
 	c.cooldownMu.Unlock()
+}
+
+// acquire spaces request starts by minInterval across all callers.
+func (c *Client) acquire() {
+	c.requestMu.Lock()
+	defer c.requestMu.Unlock()
+	if c.minInterval > 0 && !c.lastRequest.IsZero() {
+		if wait := time.Until(c.lastRequest.Add(c.minInterval)); wait > 0 {
+			time.Sleep(wait)
+		}
+	}
+	c.lastRequest = time.Now()
 }
 
 // retryAfter reads the Retry-After header (seconds or HTTP date), falling back
@@ -410,7 +435,12 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 
 		backoff := time.Second
 		for try := 1; try <= 3; try++ {
-			c.waitCooldown()
+			if d := c.cooldownRemaining(); d > maxCooldownWait {
+				return fmt.Errorf("%w: cooldown %s remaining (%s)", ErrRateLimited, d.Round(time.Second), fullURL)
+			} else if d > 0 {
+				time.Sleep(d)
+			}
+			c.acquire()
 			resp, err := c.httpClient.Do(req)
 			if err != nil {
 				lastErr = err

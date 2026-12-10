@@ -7,20 +7,21 @@ import (
 )
 
 type Config struct {
-	DiscordToken    string
-	DebugChannelID  string
-	IsDebug         bool
-	AdminUserID     string
-	SirusBaseURLs   []string
-	SirusCookie     string
-	DefaultRealm    string
-	Realms          []string
-	SecondaryRealms []string
-	SyncOnStart     bool
-	SyncRealms      []string
-	SyncForce       bool
-	MythicSeason    int
-	MythicWeekID    int
+	DiscordToken       string
+	DebugChannelID     string
+	IsDebug            bool
+	AdminUserID        string
+	SirusBaseURLs      []string
+	SirusCookie        string
+	SirusMinIntervalMs int
+	DefaultRealm       string
+	Realms             []string
+	SecondaryRealms    []string
+	SyncOnStart        bool
+	SyncRealms         []string
+	SyncForce          bool
+	MythicSeason       int
+	MythicWeekID       int
 
 	PremiumURL string
 
@@ -48,20 +49,21 @@ func LoadConfig() *Config {
 	cleanedURLs := cleanURLs(sirusURLs)
 
 	return &Config{
-		DiscordToken:    os.Getenv("DISCORD_TOKEN"),
-		DebugChannelID:  os.Getenv("DEBUG_CHANNEL_ID"),
-		IsDebug:         isDebug,
-		AdminUserID:     os.Getenv("ADMIN_USER_ID"),
-		SirusBaseURLs:   cleanedURLs,
-		SirusCookie:     os.Getenv("SIRUS_COOKIE"),
-		DefaultRealm:    getDefaultRealm(),
-		Realms:          getStringListEnv("SIRUS_REALMS", []string{"x3", "x5"}),
-		SecondaryRealms: getStringListEnv("SIRUS_SECONDARY_REALMS", []string{"x5", "x3"}),
-		SyncOnStart:     os.Getenv("SYNC_LEADERBOARD_ON_START") == "false",
-		SyncRealms:      getStringListEnv("SYNC_LEADERBOARD_REALMS", nil),
-		SyncForce:       os.Getenv("SYNC_LEADERBOARD_FORCE") == "true",
-		MythicSeason:    getIntEnv("SIRUS_MYTHIC_SEASON", 0),
-		MythicWeekID:    getIntEnv("SIRUS_MYTHIC_WEEK_ID", 0),
+		DiscordToken:       os.Getenv("DISCORD_TOKEN"),
+		DebugChannelID:     os.Getenv("DEBUG_CHANNEL_ID"),
+		IsDebug:            isDebug,
+		AdminUserID:        os.Getenv("ADMIN_USER_ID"),
+		SirusBaseURLs:      cleanedURLs,
+		SirusCookie:        os.Getenv("SIRUS_COOKIE"),
+		SirusMinIntervalMs: getIntEnv("SIRUS_MIN_INTERVAL_MS", 500),
+		DefaultRealm:       getDefaultRealm(),
+		Realms:             getStringListEnv("SIRUS_REALMS", []string{"x3", "x5"}),
+		SecondaryRealms:    getStringListEnv("SIRUS_SECONDARY_REALMS", []string{"x5", "x3"}),
+		SyncOnStart:        os.Getenv("SYNC_LEADERBOARD_ON_START") == "false",
+		SyncRealms:         getStringListEnv("SYNC_LEADERBOARD_REALMS", nil),
+		SyncForce:          os.Getenv("SYNC_LEADERBOARD_FORCE") == "true",
+		MythicSeason:       getIntEnv("SIRUS_MYTHIC_SEASON", 0),
+		MythicWeekID:       getIntEnv("SIRUS_MYTHIC_WEEK_ID", 0),
 
 		PremiumURL:        getStringEnv("PREMIUM_URL", os.Getenv("DONATE_URL")),
 		PremiumMonthlyUSD: getIntEnv("PREMIUM_MONTHLY_USD", 1),
