@@ -88,9 +88,13 @@ older than `freeJobMaxWait` (45s) is forced next to prevent starvation.
 | `SIRUS_COOKIE_FILE` | file with the raw `Cookie` header; re-read before each request and **rewritten when Sirus refreshes the session** (`Set-Cookie`), so a `remember_web` session auto-renews without a restart. Prefer this over `SIRUS_COOKIE` |
 | `SIRUS_MIN_INTERVAL_MS` | global minimum spacing between Sirus requests, default `2000`; 429 `Retry-After` longer than 5s fails fast so workers skip and retry later |
 | `SIRUS_RATE_RESERVE` | pause workers when `X-RateLimit-Remaining` drops below this, default `1000` |
-| `KILL_GUILD_POLL_SECONDS` | guild kill poll interval, default `600` |
-| `KILL_PLAYER_POLL_SECONDS` | player kill poll interval, default `600` |
-| `MYTHIC_POLL_SECONDS` | mythic latest-runs poll interval, default `300` |
+| `KILL_FEED_POLL_SECONDS` | realm-wide kill feed poll interval, default `60` (covers all guilds; no per-guild requests) |
+| `KILL_FEED_MAX_AGE_MINUTES` | only report feed kills younger than this, default `60` |
+| `KILL_FEED_MAX_PAGES` | pagination cap for prime-time bursts, default `20` (1000 kills) |
+| `KILL_PLAYER_POLL_SECONDS` | free-server player kill poll interval, default `600` |
+| `MYTHIC_POLL_SECONDS` | free-server mythic latest-runs poll interval, default `300` |
+| `KILL_PREMIUM_PLAYER_POLL_SECONDS` | premium-server player poll interval, default `60` |
+| `MYTHIC_PREMIUM_POLL_SECONDS` | premium-server mythic poll interval, default `60` |
 | `SIRUS_REALM` | default realm, `x3` |
 | `SIRUS_REALMS` | tracked realms, default `x3,x5` |
 | `SIRUS_SECONDARY_REALMS` | realms parsed for current raids only, default `x5,x3` |

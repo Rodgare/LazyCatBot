@@ -112,6 +112,7 @@ func (w *Worker) notifyMissingAccess(channelID string) {
 type SirusAPI interface {
 	FetchBossFightDetails(realm string, fightID int) (*models.BossFight, error)
 	FetchGuildLatestBossKills(realm string, guildID int) (*models.LatestBossKills, error)
+	FetchRealmLatestBossKills(realm string, page int) (*models.LatestBossKills, error)
 	FetchPlayerLastActions(realm string, playerID int) (*models.PlayerLastActions, error)
 	FetchGuildMembers(realm string, guildID int) (*[]models.GuildMembers, string, error)
 	FetchCharacter(realm string, id int) (*models.CharacterData, error)
@@ -451,12 +452,12 @@ func (w *Worker) takeNotice(jobID, channelID string) (queueNotice, bool) {
 	return queueNotice{}, false
 }
 
-// Poll intervals are configurable because Sirus enforces a request budget
-// (X-RateLimit-Limit). Tight polling of many guilds/players quickly exhausts it.
-func (w *Worker) guildPollWindow() time.Duration {
-	s := w.cfg.KillGuildPollSecs
+// The realm-wide kill feed is polled at a single interval: one request covers
+// every guild on the realm, so there is no per-server premium frequency.
+func (w *Worker) feedPollWindow() time.Duration {
+	s := w.cfg.KillFeedPollSecs
 	if s <= 0 {
-		s = 300
+		s = 60
 	}
 	return time.Duration(s) * time.Second
 }
@@ -464,7 +465,7 @@ func (w *Worker) guildPollWindow() time.Duration {
 func (w *Worker) playerPollWindow() time.Duration {
 	s := w.cfg.KillPlayerPollSecs
 	if s <= 0 {
-		s = 300
+		s = 600
 	}
 	return time.Duration(s) * time.Second
 }
@@ -472,9 +473,43 @@ func (w *Worker) playerPollWindow() time.Duration {
 func (w *Worker) mythicPollWindow() time.Duration {
 	s := w.cfg.MythicPollSecs
 	if s <= 0 {
-		s = 180
+		s = 300
 	}
 	return time.Duration(s) * time.Second
+}
+
+func (w *Worker) premiumPlayerPollWindow() time.Duration {
+	s := w.cfg.KillPremiumPlayerPollSecs
+	if s <= 0 {
+		s = 60
+	}
+	return time.Duration(s) * time.Second
+}
+
+func (w *Worker) premiumMythicPollWindow() time.Duration {
+	s := w.cfg.MythicPremiumPollSecs
+	if s <= 0 {
+		s = 60
+	}
+	return time.Duration(s) * time.Second
+}
+
+func (w *Worker) anyPremiumChannel(channels []string) bool {
+	for _, ch := range channels {
+		if w.channelPremium(ch) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *Worker) anyPremiumChannels(channels map[string]bool) bool {
+	for ch := range channels {
+		if w.channelPremium(ch) {
+			return true
+		}
+	}
+	return false
 }
 
 // sirusCooldown reports the remaining Sirus 429 cooldown, if the client
@@ -502,22 +537,10 @@ func (w *Worker) waitSirusCooldown(ctx context.Context) bool {
 	}
 }
 
-func (w *Worker) prepareGuildPollLimiter(guildCount int) {
-	if guildCount <= 1 {
-		w.killApiLimiter = NewRateLimiter(1, 1)
-		return
-	}
-	secs := w.cfg.KillGuildPollSecs
-	if secs <= 0 {
-		secs = 300
-	}
-	rate := guildCount / secs
-	if rate < 1 {
-		rate = 1
-	} else if rate > 4 {
-		rate = 4
-	}
-	w.killApiLimiter = NewRateLimiter(rate, 1)
+// prepareGuildPollLimiter keeps feed requests at a modest rate. The feed is
+// realm-wide, so the cost no longer scales with the number of guilds.
+func (w *Worker) prepareGuildPollLimiter(_ int) {
+	w.killApiLimiter = NewRateLimiter(1, 1)
 }
 
 func (w *Worker) GuildKillMonitor(ctx context.Context) {
@@ -528,6 +551,7 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 			w.logger.Error("[DEBUG] Send mock raid report err", "error", err)
 		}
 	}
+	nextPoll := make(map[string]time.Time)
 	for {
 		select {
 		case <-ctx.Done():
@@ -554,28 +578,57 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 			continue
 		}
 
-		w.prepareGuildPollLimiter(len(guilds))
-
-		kills, killRealms, killTimes := w.getGuildKills(guilds)
-		sortedKillsIDs := w.sortKills(kills)
-
-		for _, killID := range sortedKillsIDs {
-			select {
-			case <-ctx.Done():
-				return
-			default:
+		// One realm-wide kill feed request covers every tracked guild on that
+		// realm, so request volume stays flat as the number of guilds grows.
+		realmGuilds := make(map[string]map[int][]string)
+		for key, channels := range guilds {
+			if realmGuilds[key.Realm] == nil {
+				realmGuilds[key.Realm] = make(map[int][]string)
 			}
-			w.enqueueJob(KillJob{
-				KillID:   killID,
-				Realm:    killRealms[killID],
-				Channels: kills[killID],
-				Type:     "raid",
-				KillTime: killTimes[killID],
-			})
+			realmGuilds[key.Realm][key.GuildID] = append(realmGuilds[key.Realm][key.GuildID], channels...)
 		}
 
-		elapsed := time.Since(started)
-		remain := w.guildPollWindow() - elapsed
+		now := time.Now()
+		due := make(map[string]map[int][]string)
+		for realm, tracked := range realmGuilds {
+			if t, ok := nextPoll[realm]; ok && now.Before(t) {
+				continue
+			}
+			due[realm] = tracked
+			nextPoll[realm] = now.Add(w.feedPollWindow())
+		}
+		for realm := range nextPoll {
+			if _, ok := realmGuilds[realm]; !ok {
+				delete(nextPoll, realm)
+			}
+		}
+
+		if len(due) > 0 {
+			w.prepareGuildPollLimiter(len(due))
+			kills, killRealms, killTimes := w.getGuildKillsFromFeed(due)
+			sortedKillsIDs := w.sortKills(kills)
+
+			for _, killID := range sortedKillsIDs {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+				}
+				w.enqueueJob(KillJob{
+					KillID:   killID,
+					Realm:    killRealms[killID],
+					Channels: kills[killID],
+					Type:     "raid",
+					KillTime: killTimes[killID],
+				})
+			}
+		}
+
+		tick := w.feedPollWindow()
+		if tick < 15*time.Second {
+			tick = 15 * time.Second
+		}
+		remain := tick - time.Since(started)
 		if remain > 0 {
 			select {
 			case <-ctx.Done():
@@ -588,6 +641,7 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 }
 
 func (w *Worker) PlayerKillMonitor(ctx context.Context) {
+	nextPoll := make(map[storage.TrackedPlayerKey]time.Time)
 	for {
 		select {
 		case <-ctx.Done():
@@ -601,6 +655,8 @@ func (w *Worker) PlayerKillMonitor(ctx context.Context) {
 			return
 		}
 
+		started := time.Now()
+
 		players, err := w.pSubStore.GetTrackedPlayers()
 		if err != nil {
 			w.logger.Error("[KillMonitor] Getting tracked players err", "error", err)
@@ -612,29 +668,57 @@ func (w *Worker) PlayerKillMonitor(ctx context.Context) {
 			continue
 		}
 
-		kills, killRealms, killTimes := w.getPlayerKills(players)
-		sortedKillsIDs := w.sortKills(kills)
-
-		for _, killID := range sortedKillsIDs {
-			select {
-			case <-ctx.Done():
-				return
-			default:
+		now := time.Now()
+		due := make(map[storage.TrackedPlayerKey][]string)
+		for key, channels := range players {
+			interval := w.playerPollWindow()
+			if w.anyPremiumChannel(channels) {
+				interval = w.premiumPlayerPollWindow()
 			}
-			w.enqueueJob(KillJob{
-				KillID:   killID,
-				Realm:    killRealms[killID],
-				Channels: kills[killID],
-				Type:     "raid",
-				KillTime: killTimes[killID],
-			})
+			if t, ok := nextPoll[key]; ok && now.Before(t) {
+				continue
+			}
+			due[key] = channels
+			nextPoll[key] = now.Add(interval)
+		}
+		for key := range nextPoll {
+			if _, ok := players[key]; !ok {
+				delete(nextPoll, key)
+			}
 		}
 
-		select {
-		case <-ctx.Done():
-			w.logger.Info("[KillMonitor] Player monitor stopped")
-			return
-		case <-time.After(w.playerPollWindow()):
+		if len(due) > 0 {
+			kills, killRealms, killTimes := w.getPlayerKills(due)
+			sortedKillsIDs := w.sortKills(kills)
+
+			for _, killID := range sortedKillsIDs {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+				}
+				w.enqueueJob(KillJob{
+					KillID:   killID,
+					Realm:    killRealms[killID],
+					Channels: kills[killID],
+					Type:     "raid",
+					KillTime: killTimes[killID],
+				})
+			}
+		}
+
+		tick := w.premiumPlayerPollWindow()
+		if tick < 15*time.Second {
+			tick = 15 * time.Second
+		}
+		remain := tick - time.Since(started)
+		if remain > 0 {
+			select {
+			case <-ctx.Done():
+				w.logger.Info("[KillMonitor] Player monitor stopped")
+				return
+			case <-time.After(remain):
+			}
 		}
 	}
 }
@@ -652,6 +736,7 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 			w.logger.Error("[DEBUG] Send mock mythic top err", "error", err)
 		}
 	}
+	nextPoll := make(map[string]time.Time)
 	for {
 		select {
 		case <-ctx.Done():
@@ -665,6 +750,7 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 			return
 		}
 
+		started := time.Now()
 		allTrackedPlayers := make(map[storage.TrackedPlayerKey]map[string]bool)
 
 		trackedPlayers, err := w.pSubStore.GetTrackedPlayers()
@@ -724,7 +810,32 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 		}
 		sort.Strings(realms)
 
+		premiumRealm := make(map[string]bool)
+		for key, channels := range allTrackedPlayers {
+			if !premiumRealm[key.Realm] && w.anyPremiumChannels(channels) {
+				premiumRealm[key.Realm] = true
+			}
+		}
+		now := time.Now()
+		dueRealms := make([]string, 0, len(realms))
 		for _, realm := range realms {
+			interval := w.mythicPollWindow()
+			if premiumRealm[realm] {
+				interval = w.premiumMythicPollWindow()
+			}
+			if t, ok := nextPoll[realm]; ok && now.Before(t) {
+				continue
+			}
+			nextPoll[realm] = now.Add(interval)
+			dueRealms = append(dueRealms, realm)
+		}
+		for realm := range nextPoll {
+			if !seenRealms[realm] {
+				delete(nextPoll, realm)
+			}
+		}
+
+		for _, realm := range dueRealms {
 			w.killApiLimiter.Wait()
 			latestRuns, err := w.sirusClient.GetLatestMythicRuns(realm)
 			if err != nil {
@@ -801,11 +912,19 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 			}
 		}
 
+		tick := w.premiumMythicPollWindow()
+		if tick < 15*time.Second {
+			tick = 15 * time.Second
+		}
+		remain := tick - time.Since(started)
+		if remain < 0 {
+			remain = 0
+		}
 		select {
 		case <-ctx.Done():
 			w.logger.Info("[KillMonitor] Mythic Runs Monitor stopped")
 			return
-		case <-time.After(w.mythicPollWindow()):
+		case <-time.After(remain):
 		}
 	}
 }
@@ -1104,71 +1223,91 @@ func (w *Worker) enrichRaidCharacters(report *models.BossKillReport, realm strin
 	}
 }
 
-func (w *Worker) getGuildKills(data map[storage.TrackedGuildKey][]string) (map[int]map[string]bool, map[int]string, map[int]string) {
+// getGuildKillsFromFeed polls the realm-wide recent kill feed and maps kills to
+// the channels of tracked guilds. One request per page covers the whole realm,
+// so cost does not grow with the number of guilds. It paginates while entries
+// are fresh enough (KILL_FEED_MAX_AGE_MINUTES), capped by KILL_FEED_MAX_PAGES,
+// which handles prime-time bursts where new kills spill onto later pages.
+func (w *Worker) getGuildKillsFromFeed(byRealm map[string]map[int][]string) (map[int]map[string]bool, map[int]string, map[int]string) {
 	kills := make(map[int]map[string]bool)
 	killRealms := make(map[int]string)
 	killTimes := make(map[int]string)
 
-	var mu sync.Mutex
-	keys := make([]storage.TrackedGuildKey, 0, len(data))
-	for key := range data {
-		keys = append(keys, key)
+	realms := make([]string, 0, len(byRealm))
+	for realm := range byRealm {
+		realms = append(realms, realm)
 	}
+	sort.Strings(realms)
 
-	const workers = 6
-	sem := make(chan struct{}, workers)
-	var wg sync.WaitGroup
-	var rateLimited atomic.Bool
+	maxAge := time.Duration(w.cfg.KillFeedMaxAgeMins) * time.Minute
+	if maxAge <= 0 {
+		maxAge = 60 * time.Minute
+	}
+	maxPages := w.cfg.KillFeedMaxPages
+	if maxPages <= 0 {
+		maxPages = 20
+	}
+	cutoff := time.Now().Add(-maxAge)
 
-	for _, key := range keys {
-		if rateLimited.Load() {
-			break
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(key storage.TrackedGuildKey) {
-			defer wg.Done()
-			defer func() { <-sem }()
-
-			if rateLimited.Load() {
-				return
-			}
-			channels := data[key]
+	for _, realm := range realms {
+		guildChannels := byRealm[realm]
+		for page := 1; page <= maxPages; page++ {
 			w.killApiLimiter.Wait()
-			gKills, err := w.sirusClient.FetchGuildLatestBossKills(key.Realm, key.GuildID)
+			feed, err := w.sirusClient.FetchRealmLatestBossKills(realm, page)
 			if err != nil {
 				if sirus.IsRateLimited(err) {
-					if rateLimited.CompareAndSwap(false, true) {
-						w.logger.Warn("[KillMonitor] Guild poll paused, Sirus rate limited", "guild_id", key.GuildID, "realm", key.Realm)
-					}
-					return
+					w.logger.Warn("[KillMonitor] Realm kill feed paused, Sirus rate limited", "realm", realm)
+					return kills, killRealms, killTimes
 				}
-				w.logger.Error("[KillMonitor] Fetch Guild Latest BossKills err", "error", err, "guild_id", key.GuildID, "realm", key.Realm)
-				return
+				w.logger.Error("[KillMonitor] Fetch Realm Latest BossKills err", "error", err, "realm", realm, "page", page)
+				break
+			}
+			if len(feed.Data) == 0 {
+				break
 			}
 
-			for _, kill := range gKills.Data {
+			reachedOld := false
+			for _, kill := range feed.Data {
+				if t, ok := parseFeedTime(kill.TimeEnd); ok && t.Before(cutoff) {
+					reachedOld = true
+					break
+				}
+				if kill.GuildId == 0 {
+					continue
+				}
+				channels, ok := guildChannels[kill.GuildId]
+				if !ok {
+					continue
+				}
 				for _, ch := range channels {
-					id := kill.KillID
-					if w.subStore.IsKillProcessed(id, ch) {
+					if w.subStore.IsKillProcessed(kill.KillID, ch) {
 						continue
 					}
-
-					mu.Lock()
-					if _, ok := kills[id]; !ok {
-						kills[id] = make(map[string]bool)
+					if _, ok := kills[kill.KillID]; !ok {
+						kills[kill.KillID] = make(map[string]bool)
 					}
-					kills[id][ch] = true
-					killRealms[id] = key.Realm
-					killTimes[id] = kill.TimeEnd
-					mu.Unlock()
+					kills[kill.KillID][ch] = true
+					killRealms[kill.KillID] = realm
+					killTimes[kill.KillID] = kill.TimeEnd
 				}
 			}
-		}(key)
+
+			if reachedOld || len(feed.Data) < 50 {
+				break
+			}
+			if page == maxPages {
+				w.logger.Warn("[KillMonitor] Kill feed page cap reached, some kills may be skipped",
+					"realm", realm, "pages", maxPages, "max_age", maxAge.String())
+			}
+		}
 	}
 
-	wg.Wait()
 	return kills, killRealms, killTimes
+}
+
+func parseFeedTime(s string) (time.Time, bool) {
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.FixedZone("MSK", 3*3600))
+	return t, err == nil
 }
 
 func (w *Worker) getPlayerKills(data map[storage.TrackedPlayerKey][]string) (map[int]map[string]bool, map[int]string, map[int]string) {

@@ -528,6 +528,22 @@ func (c *Client) FetchGuildLatestBossKills(realm string, guildID int) (*models.L
 	return &res, nil
 }
 
+// FetchRealmLatestBossKills returns the realm-wide recent kill feed. One call
+// covers every guild on the realm, so guild kill monitoring does not need a
+// request per guild.
+func (c *Client) FetchRealmLatestBossKills(realm string, page int) (*models.LatestBossKills, error) {
+	realm = normalizeRealm(realm)
+	if page <= 0 {
+		page = 1
+	}
+	endpoint := fmt.Sprintf("/api/base/%s/progression/pve/latest-boss-kills?page=%d", realm, page)
+	var res models.LatestBossKills
+	if err := c.makeRequest(endpoint, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *Client) FetchPlayerLatestBossKills(realm string, playerID int) (*models.LatestPlayerBossKills, error) {
 	realm = normalizeRealm(realm)
 	page := 1
