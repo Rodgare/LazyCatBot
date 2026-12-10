@@ -196,7 +196,7 @@ func NewWorker(
 		reporter:                reporter,
 		scheduler:               newJobScheduler(),
 		charPriority:            make(chan PriorityChar, 1000),
-		apiLimiter:              NewRateLimiter(2, 1),
+		apiLimiter:              NewRateLimiter(1, 1),
 		killApiLimiter:          NewRateLimiter(2, 1),
 		logger:                  logger,
 		cfg:                     cfg,
@@ -915,6 +915,9 @@ func (w *Worker) processMythicRuns(job KillJob) {
 				// Post the latest-runs summary without combat details instead
 				// of dropping the report.
 				w.logger.Warn("[Processor] Run log requires auth, posting without combat details",
+					"realm", job.Realm, "run_id", job.KillID)
+			} else if sirus.IsRateLimited(err) {
+				w.logger.Warn("[Processor] Run details rate limited, posting without combat details",
 					"realm", job.Realm, "run_id", job.KillID)
 			} else {
 				w.logger.Error("[Processor] Fetch Mythic Run Details err", "error", err,

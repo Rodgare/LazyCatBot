@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"LazyCatBot/internal/sirus"
 	"context"
 	"fmt"
 	"strings"
@@ -53,6 +54,7 @@ func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 		}
 
 		refreshed := 0
+		rateLimited := false
 
 		// 1. Priority pool first: participants seen in recent kills get refreshed
 		// before the regular TTL sweep.
@@ -78,6 +80,11 @@ func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 			w.apiLimiter.Wait()
 			data, err := w.sirusClient.FetchCharacter(pc.Realm, pc.ID)
 			if err != nil {
+				if sirus.IsRateLimited(err) {
+					w.logger.Warn("[CharacterCacheUpdater] Rate limited, pausing batch", "realm", pc.Realm, "name", pc.Name)
+					rateLimited = true
+					break
+				}
 				w.logger.Error("[CharacterCacheUpdater] Fetch character err", "error", err, "realm", pc.Realm, "name", pc.Name, "id", pc.ID)
 				continue
 			}
@@ -107,7 +114,7 @@ func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 		}
 
 		for key, name := range candidates {
-			if refreshed >= maxPerCycle {
+			if rateLimited || refreshed >= maxPerCycle {
 				break
 			}
 
@@ -124,6 +131,10 @@ func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 			w.apiLimiter.Wait()
 			data, err := w.sirusClient.FetchCharacter(realm, id)
 			if err != nil {
+				if sirus.IsRateLimited(err) {
+					w.logger.Warn("[CharacterCacheUpdater] Rate limited, pausing batch", "realm", realm, "name", name)
+					break
+				}
 				w.logger.Error("[CharacterCacheUpdater] Fetch character err", "error", err, "realm", realm, "name", name, "id", id)
 				continue
 			}

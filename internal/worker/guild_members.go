@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"LazyCatBot/internal/sirus"
 	"context"
 	"time"
 )
@@ -23,7 +24,11 @@ func (w *Worker) GuildMembersUpdater(ctx context.Context) {
 			w.apiLimiter.Wait()
 			gms, guildName, err := w.sirusClient.FetchGuildMembers(key.Realm, key.GuildID)
 			if err != nil {
-				w.logger.Error("FetchGuildMembers error", "error", err, "guild_id", key.GuildID, "realm", key.Realm)
+				if sirus.IsRateLimited(err) {
+					w.logger.Warn("FetchGuildMembers rate limited, backing off", "guild_id", key.GuildID, "realm", key.Realm)
+				} else {
+					w.logger.Error("FetchGuildMembers error", "error", err, "guild_id", key.GuildID, "realm", key.Realm)
+				}
 				select {
 				case <-ctx.Done():
 					w.logger.Info("[GuildMembersUpdater] Processor stopped")

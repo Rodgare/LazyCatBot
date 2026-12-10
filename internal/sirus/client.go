@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,9 +19,18 @@ import (
 // callers should degrade gracefully instead of retrying.
 var ErrUnauthorized = errors.New("sirus: unauthorized")
 
+// ErrRateLimited means Sirus returned HTTP 429. The client applies a shared
+// cooldown, so callers should skip the current item and try again later.
+var ErrRateLimited = errors.New("sirus: rate limited")
+
 // IsUnauthorized reports whether err is an auth rejection from Sirus.
 func IsUnauthorized(err error) bool {
 	return errors.Is(err, ErrUnauthorized)
+}
+
+// IsRateLimited reports whether err is a HTTP 429 from Sirus.
+func IsRateLimited(err error) bool {
+	return errors.Is(err, ErrRateLimited)
 }
 
 type Client struct {
@@ -27,6 +38,9 @@ type Client struct {
 	sirusBaseURLs []string
 	cookie        string
 	httpClient    *http.Client
+
+	cooldownMu    sync.Mutex
+	cooldownUntil time.Time
 }
 
 // NewClient builds a Sirus API client. cookie is the raw Cookie header value
@@ -56,6 +70,47 @@ func normalizeRealm(realm string) string {
 		return "x3"
 	}
 	return realm
+}
+
+// waitCooldown blocks while a previously observed 429 cooldown is active, so
+// all goroutines sharing the client back off together.
+func (c *Client) waitCooldown() {
+	c.cooldownMu.Lock()
+	until := c.cooldownUntil
+	c.cooldownMu.Unlock()
+	if d := time.Until(until); d > 0 {
+		time.Sleep(d)
+	}
+}
+
+func (c *Client) setCooldown(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	until := time.Now().Add(d)
+	c.cooldownMu.Lock()
+	if until.After(c.cooldownUntil) {
+		c.cooldownUntil = until
+	}
+	c.cooldownMu.Unlock()
+}
+
+// retryAfter reads the Retry-After header (seconds or HTTP date), falling back
+// to def when it is absent or invalid.
+func retryAfter(resp *http.Response, def time.Duration) time.Duration {
+	v := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if v == "" {
+		return def
+	}
+	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return def
 }
 
 func (c *Client) GetPage(realm string, raidID, bossID, classID, specID int, role string, page int) (*models.Leaderboard, error) {
@@ -355,6 +410,7 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 
 		backoff := time.Second
 		for try := 1; try <= 3; try++ {
+			c.waitCooldown()
 			resp, err := c.httpClient.Do(req)
 			if err != nil {
 				lastErr = err
@@ -368,6 +424,18 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 				// Auth failures are not transient; retrying only adds latency
 				// and log noise. Let the caller decide how to degrade.
 				return fmt.Errorf("%w: status %d (%s)", ErrUnauthorized, resp.StatusCode, fullURL)
+			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				wait := retryAfter(resp, 10*time.Second)
+				if wait < time.Second {
+					wait = time.Second
+				}
+				resp.Body.Close()
+				// Share the cooldown across every request on this client and
+				// fail fast: retrying immediately only makes the limit worse.
+				c.setCooldown(wait)
+				c.logger.Warn("Http request rate limited", "url", fullURL, "retry_after", wait.String())
+				return fmt.Errorf("%w: retry after %s (%s)", ErrRateLimited, wait, fullURL)
 			}
 			if resp.StatusCode != http.StatusOK {
 				lastErr = fmt.Errorf("API returned status: %d", resp.StatusCode)
