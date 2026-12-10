@@ -69,36 +69,13 @@ func (h *BotHandler) canAddGuild(i *discordgo.InteractionCreate, guildID int, re
 	return true, ""
 }
 
-// canAddPlayer enforces free-tier limits for player subscriptions. Premium is\n// guild-wide, so any channel of a premium server is unconstrained.
+// canAddPlayer gates player subscriptions behind premium. Personal tracking
+// polls per-player Sirus endpoints, and that request budget is only affordable
+// for premium servers; it is a hard gate, not a count limit.
 func (h *BotHandler) canAddPlayer(i *discordgo.InteractionCreate, playerID int, realm string) (bool, string) {
-	if h.isPremiumChannel(i) {
-		return true, ""
-	}
-	if h.PlayerSubStore.HasPlayer(playerID, i.ChannelID) {
-		return true, ""
-	}
-
-	guildSubs, err := h.SubStore.GetGuildSubsByChannel(i.ChannelID)
-	if err != nil {
-		return false, "Не удалось проверить лимиты канала. Попробуйте позже."
-	}
-	playerSubs, err := h.PlayerSubStore.GetPlayerSubsByChannel(i.ChannelID)
-	if err != nil {
-		return false, "Не удалось проверить лимиты канала. Попробуйте позже."
-	}
-
-	realms := make([]string, 0, len(guildSubs)+len(playerSubs))
-	for _, g := range guildSubs {
-		realms = append(realms, g.Realm)
-	}
-	for _, p := range playerSubs {
-		realms = append(realms, p.Realm)
-	}
-	if hasRealmConflict(realms, realm) {
-		return false, "На бесплатном тарифе все гильдии и игроки канала должны быть с одного реалма. Премиум позволяет отслеживать несколько реалмов."
-	}
-	if h.FreePlayerLimit > 0 && len(playerSubs) >= h.FreePlayerLimit {
-		return false, fmt.Sprintf("На бесплатном тарифе можно отслеживать до %d игроков в канале.", h.FreePlayerLimit)
+	if !h.isPremiumChannel(i) {
+		return false, "Отслеживание игроков доступно только с премиумом. " +
+			"Отчёты по гильдиям работают и на бесплатном тарифе — добавьте гильдию, и все её игроки будут покрыты без отдельных запросов."
 	}
 	return true, ""
 }

@@ -462,10 +462,13 @@ func (w *Worker) feedPollWindow() time.Duration {
 	return time.Duration(s) * time.Second
 }
 
+// Player tracking polls a per-player endpoint that neither the realm feed nor
+// guild tracking touches, so it is premium-only: the request budget cannot
+// sustain continuous personal polling for free servers.
 func (w *Worker) playerPollWindow() time.Duration {
-	s := w.cfg.KillPlayerPollSecs
+	s := w.cfg.KillPremiumPlayerPollSecs
 	if s <= 0 {
-		s = 600
+		s = 60
 	}
 	return time.Duration(s) * time.Second
 }
@@ -474,14 +477,6 @@ func (w *Worker) mythicPollWindow() time.Duration {
 	s := w.cfg.MythicPollSecs
 	if s <= 0 {
 		s = 300
-	}
-	return time.Duration(s) * time.Second
-}
-
-func (w *Worker) premiumPlayerPollWindow() time.Duration {
-	s := w.cfg.KillPremiumPlayerPollSecs
-	if s <= 0 {
-		s = 60
 	}
 	return time.Duration(s) * time.Second
 }
@@ -671,15 +666,16 @@ func (w *Worker) PlayerKillMonitor(ctx context.Context) {
 		now := time.Now()
 		due := make(map[storage.TrackedPlayerKey][]string)
 		for key, channels := range players {
-			interval := w.playerPollWindow()
-			if w.anyPremiumChannel(channels) {
-				interval = w.premiumPlayerPollWindow()
+			// Only premium servers poll personal subscriptions; stale
+			// rows left over from lapsed premium are skipped without a request.
+			if !w.anyPremiumChannel(channels) {
+				continue
 			}
 			if t, ok := nextPoll[key]; ok && now.Before(t) {
 				continue
 			}
 			due[key] = channels
-			nextPoll[key] = now.Add(interval)
+			nextPoll[key] = now.Add(w.playerPollWindow())
 		}
 		for key := range nextPoll {
 			if _, ok := players[key]; !ok {
@@ -707,7 +703,7 @@ func (w *Worker) PlayerKillMonitor(ctx context.Context) {
 			}
 		}
 
-		tick := w.premiumPlayerPollWindow()
+		tick := w.playerPollWindow()
 		if tick < 15*time.Second {
 			tick = 15 * time.Second
 		}

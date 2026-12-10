@@ -105,9 +105,14 @@ func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 
 		// 2. Regular TTL candidates fill the remaining budget of this cycle.
 		candidates := map[string]string{}
-		if players, err := w.pSubStore.GetAllPlayers(); err == nil {
+		if players, err := w.pSubStore.GetAllPlayersWithChannels(); err == nil {
 			for _, p := range players {
-				candidates[fmt.Sprintf("%d|%s", p.ID, p.Realm)] = p.Name
+				// Only refresh characters of players whose tracking is active
+				// (premium). Lapsed subscriptions keep their row but no longer
+				// justify per-character API calls.
+				if w.anyPremiumChannel(p.Channels) {
+					candidates[fmt.Sprintf("%d|%s", p.ID, p.Realm)] = p.Name
+				}
 			}
 		} else {
 			w.logger.Error("[CharacterCacheUpdater] Get players err", "error", err)

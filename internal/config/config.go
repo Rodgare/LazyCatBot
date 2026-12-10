@@ -20,7 +20,6 @@ type Config struct {
 	KillFeedPollSecs          int
 	KillFeedMaxAgeMins        int
 	KillFeedMaxPages          int
-	KillPlayerPollSecs        int
 	MythicPollSecs            int
 	KillPremiumPlayerPollSecs int
 	MythicPremiumPollSecs     int
@@ -36,7 +35,6 @@ type Config struct {
 
 	PremiumMonthlyUSD int
 	FreeGuildLimit    int
-	FreePlayerLimit   int
 
 	TributeAPIKey      string
 	TributeWebhookAddr string
@@ -71,7 +69,6 @@ func LoadConfig() *Config {
 		KillFeedPollSecs:          getIntEnv("KILL_FEED_POLL_SECONDS", 60),
 		KillFeedMaxAgeMins:        getIntEnv("KILL_FEED_MAX_AGE_MINUTES", 60),
 		KillFeedMaxPages:          getIntEnv("KILL_FEED_MAX_PAGES", 20),
-		KillPlayerPollSecs:        getIntEnv("KILL_PLAYER_POLL_SECONDS", 600),
 		MythicPollSecs:            getIntEnv("MYTHIC_POLL_SECONDS", 300),
 		KillPremiumPlayerPollSecs: getIntEnv("KILL_PREMIUM_PLAYER_POLL_SECONDS", 60),
 		MythicPremiumPollSecs:     getIntEnv("MYTHIC_PREMIUM_POLL_SECONDS", 60),
@@ -86,7 +83,6 @@ func LoadConfig() *Config {
 		PremiumURL:        getStringEnv("PREMIUM_URL", os.Getenv("DONATE_URL")),
 		PremiumMonthlyUSD: getIntEnv("PREMIUM_MONTHLY_USD", 1),
 		FreeGuildLimit:    getIntEnv("FREE_GUILD_LIMIT", 1),
-		FreePlayerLimit:   getIntEnv("FREE_PLAYER_LIMIT", 5),
 
 		TributeAPIKey:      os.Getenv("TRIBUTE_API_KEY"),
 		TributeWebhookAddr: os.Getenv("TRIBUTE_WEBHOOK_ADDR"),

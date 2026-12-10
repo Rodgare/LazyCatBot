@@ -176,7 +176,6 @@ func main() {
 	h.PremiumURL = appCfg.PremiumURL
 	h.PremiumStore = premiumStore
 	h.FreeGuildLimit = appCfg.FreeGuildLimit
-	h.FreePlayerLimit = appCfg.FreePlayerLimit
 	h.KillHistory = killHistoryStore
 	h.CharacterCache = ccStore
 	h.Reporter = discordReporter

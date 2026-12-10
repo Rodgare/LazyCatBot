@@ -13,24 +13,23 @@ import (
 )
 
 type BotHandler struct {
-	sirusClient     *sirus.Client
-	LbStore         *storage.LeaderboardStorage
-	SubStore        *storage.SubscribeStorage
-	PlayerSubStore  *storage.PlayerSubscribeStorage
-	GMStore         *storage.GuildMembersStorage
-	arStore         *storage.ActualRaidsStorage
-	MythicStore     *storage.MythicLeaderboardStorage
-	Logger          *slog.Logger
-	AdminUserID     string
-	ResyncFunc      func(realm string, force bool)
-	PremiumStore    *storage.PremiumStore
-	PremiumPricing  PremiumPricing
-	PremiumURL      string
-	FreeGuildLimit  int
-	FreePlayerLimit int
-	KillHistory     *storage.KillHistoryStorage
-	CharacterCache  *storage.CharacterCacheStorage
-	Reporter        *DiscordReporter
+	sirusClient    *sirus.Client
+	LbStore        *storage.LeaderboardStorage
+	SubStore       *storage.SubscribeStorage
+	PlayerSubStore *storage.PlayerSubscribeStorage
+	GMStore        *storage.GuildMembersStorage
+	arStore        *storage.ActualRaidsStorage
+	MythicStore    *storage.MythicLeaderboardStorage
+	Logger         *slog.Logger
+	AdminUserID    string
+	ResyncFunc     func(realm string, force bool)
+	PremiumStore   *storage.PremiumStore
+	PremiumPricing PremiumPricing
+	PremiumURL     string
+	FreeGuildLimit int
+	KillHistory    *storage.KillHistoryStorage
+	CharacterCache *storage.CharacterCacheStorage
+	Reporter       *DiscordReporter
 }
 
 func NewHandler(
@@ -181,8 +180,6 @@ func (h *BotHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Intera
 		if err != nil {
 			content = "❌ Ошибка при добавлении игрока."
 			l.Error("Add player in modal window error", "error", err)
-		} else if !h.isPremiumChannel(i) {
-			content += "\n\n🐾 Отчёты без очереди и рейтинги за 4 КД — премиум для всего сервера: `/premium`."
 		}
 		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -468,7 +465,7 @@ func (h *BotHandler) HandlePanelCommand(s *discordgo.Session, i *discordgo.Inter
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Content: "🐾 **LazyCatBot**\nБыстрые действия — выберите, что показать:\n\n" +
-				"🔒 Дайджест, посещаемость за 4 КД и профили игроков доступны с **премиумом** — нажмите «Премиум».",
+				"🔒 Отслеживание отдельных игроков, дайджест, посещаемость за 4 КД и профили игроков доступны с **премиумом** — нажмите «Премиум». Отчёты по гильдиям работают и без премиума.",
 			Flags: discordgo.MessageFlagsEphemeral,
 			Components: []discordgo.MessageComponent{
 				discordgo.ActionsRow{Components: []discordgo.MessageComponent{
@@ -505,7 +502,7 @@ func (h *BotHandler) HandleMenuCommand(s *discordgo.Session, i *discordgo.Intera
 	rows = append(rows, discordgo.ActionsRow{
 		Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "🏰 Добавить гильдию", Style: discordgo.PrimaryButton, CustomID: "btn_add_guild"},
-			discordgo.Button{Label: "👤 Добавить игрока", Style: discordgo.PrimaryButton, CustomID: "btn_add_player"},
+			discordgo.Button{Label: "👤 Добавить игрока (🐾)", Style: discordgo.PrimaryButton, CustomID: "btn_add_player"},
 			discordgo.Button{
 				Label:    map[bool]string{true: "🔔 Мифик: ВКЛ", false: "🔕 Мифик: ВЫКЛ"}[mythicEnabled],
 				Style:    map[bool]discordgo.ButtonStyle{true: discordgo.SuccessButton, false: discordgo.SecondaryButton}[mythicEnabled],
@@ -566,7 +563,7 @@ func (h *BotHandler) HandleMenuCommand(s *discordgo.Session, i *discordgo.Intera
 	if h.isPremiumChannel(i) {
 		menuContent += "\n✅ Премиум активен для всего сервера."
 	} else {
-		menuContent += "\n🐾 **Премиум для всего сервера:** отчёты без очереди, рейтинги за 4 КД, дайджест, посещаемость и профили игроков. Нажмите кнопку «Премиум»."
+		menuContent += "\n🐾 **Премиум для всего сервера:** отчёты без очереди, отслеживание отдельных игроков, рейтинги за 4 КД, дайджест, посещаемость и профили игроков. Гильдии отслеживаются и без премиума. Нажмите кнопку «Премиум»."
 	}
 
 	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
@@ -898,7 +895,7 @@ func (h *BotHandler) HandleSlashCommands(s *discordgo.Session, i *discordgo.Inte
 							"**Настройка бота:**\n" +
 							"1. Создайте текстовый канал (например, #raid-alerts) и **выдайте боту права на чтение и отправку сообщений в него**.\n" +
 							"2. В этом канале введите /menu — откроется меню с кнопками.\n" +
-							"3. Нажмите «Добавить гильдию», выберите сервер и введите ID гильдии. Аналогично можно добавить игрока через «Добавить игрока».\n" +
+							"3. Нажмите «Добавить гильдию», выберите сервер и введите ID гильдии. Отслеживание отдельных игроков («Добавить игрока») доступно только с премиумом.\n" +
 							"Бот сразу начнёт мониторинг. Если отчёт отправился — всё работает, можно в /menu отключить лишние типы отчётов.\n\n" +
 
 							"**Команды:**\n" +
@@ -1031,7 +1028,7 @@ func (h *BotHandler) GuildCreate(s *discordgo.Session, g *discordgo.GuildCreate)
 	}
 
 	premium := "**🐾 Премиум для всего сервера**\n" +
-		"Отчёты без очереди, рейтинги за 4 КД, еженедельный дайджест, посещаемость и профили игроков. Один раз на весь сервер — все каналы."
+		"Отчёты без очереди, отслеживание отдельных игроков, рейтинги за 4 КД, еженедельный дайджест, посещаемость и профили игроков. Один раз на весь сервер — все каналы. Отчёты по гильдиям работают и без премиума."
 	if h.PremiumPricing.MonthlyUSD > 0 {
 		premium += fmt.Sprintf(" Стоимость: **$%d/мес**.", h.PremiumPricing.MonthlyUSD)
 	}
@@ -1040,7 +1037,7 @@ func (h *BotHandler) GuildCreate(s *discordgo.Session, g *discordgo.GuildCreate)
 		Title: "🐈 LazyCatBot подключён",
 		Description: "**Быстрый старт**\n" +
 			"1. Выдайте боту права **Просмотр канала** и **Отправка сообщений** в канале для отчётов.\n" +
-			"2. Введите комманду /menu в том канале и добавьте гильдию или игрока.\n" +
+			"2. Введите комманду /menu в том канале и добавьте гильдию (отслеживание отдельных игроков — с премиумом).\n" +
 			premium + "\n\n" +
 			"Подробная справка и все команды: `/help`.",
 		Color: 0xf1c40f,

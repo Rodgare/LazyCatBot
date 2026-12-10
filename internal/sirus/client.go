@@ -168,6 +168,13 @@ func (c *Client) observeRateLimit(resp *http.Response) {
 	}
 }
 
+// RateRemaining returns the last observed per-window budget (remaining, limit).
+func (c *Client) RateRemaining() (int64, int64) {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	return c.rateRemaining, c.rateLimit
+}
+
 // SetMinInterval enforces a minimum spacing between requests across all
 // goroutines, smoothing bursts (each worker also has its own limiter).
 func (c *Client) SetMinInterval(d time.Duration) {
@@ -306,16 +313,49 @@ func (c *Client) setCooldown(d time.Duration) {
 	c.cooldownMu.Unlock()
 }
 
-// acquire spaces request starts by minInterval across all callers.
+// acquire spaces request starts by minInterval across all callers and
+// self-throttles when Sirus reports a nearly exhausted per-hour budget.
 func (c *Client) acquire() {
 	c.requestMu.Lock()
 	defer c.requestMu.Unlock()
-	if c.minInterval > 0 && !c.lastRequest.IsZero() {
-		if wait := time.Until(c.lastRequest.Add(c.minInterval)); wait > 0 {
+	interval := c.minInterval
+	if d, ok := c.dynamicMinInterval(); ok {
+		interval = d
+	}
+	if interval > 0 && !c.lastRequest.IsZero() {
+		if wait := time.Until(c.lastRequest.Add(interval)); wait > 0 {
 			time.Sleep(wait)
 		}
 	}
 	c.lastRequest = time.Now()
+}
+
+// dynamicMinInterval adapts request spacing to the remaining per-hour budget so
+// the client spreads whatever is left across the rest of the window instead of
+// burning it all in minutes and then idling an hour.
+func (c *Client) dynamicMinInterval() (time.Duration, bool) {
+	c.rateMu.Lock()
+	rem, lim, reserve := c.rateRemaining, c.rateLimit, int64(c.rateReserve)
+	c.rateMu.Unlock()
+
+	// Need at least one observation and a known window limit.
+	if lim <= 0 || rem <= 0 {
+		return 0, false
+	}
+	// Keep a reserve floor; do not slow to a crawl on the last few calls.
+	if rem <= reserve {
+		return 300 * time.Second, true
+	}
+	remaining := rem - reserve
+	secs := int64(time.Hour / time.Second)
+	spacing := time.Duration(secs/remaining+1) * time.Second
+	if spacing <= c.minInterval {
+		return 0, false
+	}
+	if spacing > 300*time.Second {
+		spacing = 300 * time.Second
+	}
+	return spacing, true
 }
 
 // retryAfter reads the Retry-After header (seconds or HTTP date), falling back

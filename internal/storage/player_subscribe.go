@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"fmt"
 
 	_ "modernc.org/sqlite"
 )
@@ -112,26 +113,45 @@ func (s *PlayerSubscribeStorage) HasPlayer(playerID int, channelID string) bool 
 }
 
 type TrackedPlayerName struct {
-	ID    int
-	Name  string
-	Realm string
+	ID       int
+	Name     string
+	Realm    string
+	Channels []string
 }
 
-func (s *PlayerSubscribeStorage) GetAllPlayers() ([]TrackedPlayerName, error) {
-	query := `SELECT DISTINCT id, name, COALESCE(realm, 'x3') FROM player_subscribe`
-	rows, err := s.db.Query(query)
+// GetAllPlayersWithChannels returns every tracked player together with the
+// channels tracking them, so callers can filter by premium entitlement.
+func (s *PlayerSubscribeStorage) GetAllPlayersWithChannels() ([]TrackedPlayerName, error) {
+	rows, err := s.db.Query(`SELECT id, name, COALESCE(realm, 'x3'), channel_id FROM player_subscribe`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var players []TrackedPlayerName
+	byKey := make(map[string]*TrackedPlayerName)
+	var order []string
 	for rows.Next() {
-		var p TrackedPlayerName
-		if err := rows.Scan(&p.ID, &p.Name, &p.Realm); err != nil {
+		var id int
+		var name, realm, channel string
+		if err := rows.Scan(&id, &name, &realm, &channel); err != nil {
 			return nil, err
 		}
-		players = append(players, p)
+		key := fmt.Sprintf("%d|%s", id, realm)
+		p, ok := byKey[key]
+		if !ok {
+			p = &TrackedPlayerName{ID: id, Name: name, Realm: realm}
+			byKey[key] = p
+			order = append(order, key)
+		}
+		p.Channels = append(p.Channels, channel)
 	}
-	return players, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	players := make([]TrackedPlayerName, 0, len(order))
+	for _, key := range order {
+		players = append(players, *byKey[key])
+	}
+	return players, nil
 }
