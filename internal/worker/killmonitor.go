@@ -58,7 +58,7 @@ type SubscribeStore interface {
 	GetWelcomeChannel(discordID string) (string, error)
 	GetDiscordIDByChannel(channelID string) (string, error)
 	RemoveChannelSubscriptions(channelID string) error
-	GetAllWelcomeChannels() ([]string, error)
+	GetAnnounceChannels() ([]string, error)
 	MetaGet(key string) (string, error)
 	MetaSet(key, value string) error
 }

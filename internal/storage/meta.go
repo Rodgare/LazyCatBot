@@ -2,10 +2,17 @@ package storage
 
 import "database/sql"
 
-// GetAllWelcomeChannels returns the system/welcome channel of every server the
-// bot has seen. These channels are used for rare bot announcements.
-func (s *SubscribeStorage) GetAllWelcomeChannels() ([]string, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT channel_id FROM welcome_channels WHERE channel_id != ''`)
+// GetAnnounceChannels returns the channels the bot already proves it can post
+// to: active guild-report channels plus the welcome channel of every server as
+// a fallback. Welcome/system channels lose bot permissions over time, so the
+// live report channels are preferred; results are de-duplicated.
+func (s *SubscribeStorage) GetAnnounceChannels() ([]string, error) {
+	rows, err := s.db.Query(`
+		SELECT DISTINCT channel_id FROM subscribe WHERE channel_id != ''
+		UNION
+		SELECT DISTINCT channel_id FROM player_subscribe WHERE channel_id != ''
+		UNION
+		SELECT DISTINCT channel_id FROM welcome_channels WHERE channel_id != ''`)
 	if err != nil {
 		return nil, err
 	}
