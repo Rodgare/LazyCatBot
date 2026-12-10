@@ -50,6 +50,12 @@ type Client struct {
 	requestMu   sync.Mutex
 	lastRequest time.Time
 	minInterval time.Duration
+
+	rateMu        sync.Mutex
+	rateLimit     int64
+	rateRemaining int64
+	rateReserve   int
+	budgetLow     bool
 }
 
 // NewClient builds a Sirus API client. cookie is the raw Cookie header value
@@ -116,6 +122,51 @@ func formatCookieHeader(m map[string]string) string {
 // a 429 cooldown. Longer cooldowns fail fast so background workers skip their
 // item and interactive commands can tell the user to retry later.
 const maxCooldownWait = 5 * time.Second
+
+// lowBudgetPause is how long workers pause when the Sirus request budget is
+// nearly exhausted. After it lapses one request probes the budget again.
+const lowBudgetPause = 10 * time.Minute
+
+// SetRateReserve sets the X-RateLimit-Remaining threshold below which the
+// client pauses workers to leave headroom before the hard limit.
+func (c *Client) SetRateReserve(n int) {
+	c.rateMu.Lock()
+	c.rateReserve = n
+	c.rateMu.Unlock()
+}
+
+// observeRateLimit reads Sirus budget headers and pauses workers when the
+// remaining budget drops below the configured reserve.
+func (c *Client) observeRateLimit(resp *http.Response) {
+	remStr := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining"))
+	if remStr == "" {
+		return
+	}
+	rem, err := strconv.ParseInt(remStr, 10, 64)
+	if err != nil {
+		return
+	}
+	lim, _ := strconv.ParseInt(strings.TrimSpace(resp.Header.Get("X-RateLimit-Limit")), 10, 64)
+
+	c.rateMu.Lock()
+	c.rateRemaining = rem
+	if lim > 0 {
+		c.rateLimit = lim
+	}
+	reserve := c.rateReserve
+	low := reserve > 0 && rem < int64(reserve)
+	newlyLow := low && !c.budgetLow
+	c.budgetLow = low
+	c.rateMu.Unlock()
+
+	if low {
+		if newlyLow {
+			c.logger.Warn("Sirus request budget low, pausing workers",
+				"remaining", rem, "limit", lim, "reserve", reserve)
+		}
+		c.setCooldown(lowBudgetPause)
+	}
+}
 
 // SetMinInterval enforces a minimum spacing between requests across all
 // goroutines, smoothing bursts (each worker also has its own limiter).
@@ -597,6 +648,7 @@ func (c *Client) makeRequest(endpoint string, target any) error {
 				continue
 			}
 			c.absorbSetCookies(resp)
+			c.observeRateLimit(resp)
 			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				resp.Body.Close()
 				// Auth failures are not transient; retrying only adds latency

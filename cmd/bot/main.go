@@ -109,6 +109,7 @@ func main() {
 	sirusClient := sirus.NewClient(logger, appCfg.GetSirusURLs(), appCfg.SirusCookie)
 	sirusClient.SetCookieFile(appCfg.SirusCookieFile)
 	sirusClient.SetMinInterval(time.Duration(appCfg.SirusMinIntervalMs) * time.Millisecond)
+	sirusClient.SetRateReserve(appCfg.SirusRateReserve)
 	if appCfg.SirusCookie != "" || appCfg.SirusCookieFile != "" {
 		if err := sirusClient.CheckSession(); err != nil {
 			if sirus.IsUnauthorized(err) {

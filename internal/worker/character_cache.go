@@ -41,9 +41,11 @@ func (w *Worker) enqueueCharRefreshIfStale(realm, name string, id int) {
 
 func (w *Worker) CharacterCacheUpdater(ctx context.Context) {
 	const ttl = 24 * 60 * 60
-	const maxPerCycle = 50
-	const cycle = 15 * time.Minute
-	const priorityWait = 10 * time.Second
+	// Kept small because Sirus enforces a request budget; character data is
+	// not time-critical, unlike kill reports.
+	const maxPerCycle = 10
+	const cycle = 30 * time.Minute
+	const priorityWait = 60 * time.Second
 
 	for {
 		select {

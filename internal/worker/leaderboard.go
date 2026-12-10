@@ -33,7 +33,7 @@ func (w *Worker) StartLeaderboardSyncOnStart() {
 
 func (w *Worker) syncRealm(r string, force bool) {
 	if d := w.sirusCooldown(); d > 0 {
-		w.logger.Warn("Leaderboard sync skipped, Sirus rate limited", "realm", r, "remaining", d.Round(time.Second))
+		w.logger.Warn("Leaderboard sync skipped, Sirus rate limited", "realm", r, "remaining", d.Round(time.Second).String())
 		return
 	}
 	syncDate := time.Now().In(time.FixedZone("MSK", 3*3600)).Format("2006-01-02")

@@ -26,7 +26,7 @@ func (w *Worker) StartMythicLeaderboardSync() {
 	}
 	for _, realm := range realms {
 		if d := w.sirusCooldown(); d > 0 {
-			w.logger.Warn("Mythic leaderboard sync skipped, Sirus rate limited", "realm", realm, "remaining", d.Round(time.Second))
+			w.logger.Warn("Mythic leaderboard sync skipped, Sirus rate limited", "realm", realm, "remaining", d.Round(time.Second).String())
 			continue
 		}
 		w.logger.Info("Start parsing mythic challenge scores leaderboard", "realm", realm, "season", configuredSeason, "week_id", weekID)

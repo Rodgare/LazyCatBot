@@ -451,9 +451,31 @@ func (w *Worker) takeNotice(jobID, channelID string) (queueNotice, bool) {
 	return queueNotice{}, false
 }
 
-const killPollWindowSeconds = 90
+// Poll intervals are configurable because Sirus enforces a request budget
+// (X-RateLimit-Limit). Tight polling of many guilds/players quickly exhausts it.
+func (w *Worker) guildPollWindow() time.Duration {
+	s := w.cfg.KillGuildPollSecs
+	if s <= 0 {
+		s = 300
+	}
+	return time.Duration(s) * time.Second
+}
 
-const killPollWindow = killPollWindowSeconds * time.Second
+func (w *Worker) playerPollWindow() time.Duration {
+	s := w.cfg.KillPlayerPollSecs
+	if s <= 0 {
+		s = 300
+	}
+	return time.Duration(s) * time.Second
+}
+
+func (w *Worker) mythicPollWindow() time.Duration {
+	s := w.cfg.MythicPollSecs
+	if s <= 0 {
+		s = 180
+	}
+	return time.Duration(s) * time.Second
+}
 
 // sirusCooldown reports the remaining Sirus 429 cooldown, if the client
 // exposes one (it does in production; test doubles may not).
@@ -471,7 +493,7 @@ func (w *Worker) waitSirusCooldown(ctx context.Context) bool {
 	if d <= 0 {
 		return true
 	}
-	w.logger.Warn("Sirus rate limit cooldown active, pausing worker", "remaining", d.Round(time.Second))
+	w.logger.Warn("Sirus rate limit cooldown active, pausing worker", "remaining", d.Round(time.Second).String())
 	select {
 	case <-ctx.Done():
 		return false
@@ -482,10 +504,14 @@ func (w *Worker) waitSirusCooldown(ctx context.Context) bool {
 
 func (w *Worker) prepareGuildPollLimiter(guildCount int) {
 	if guildCount <= 1 {
-		w.killApiLimiter = NewRateLimiter(1000, 1)
+		w.killApiLimiter = NewRateLimiter(1, 1)
 		return
 	}
-	rate := guildCount / killPollWindowSeconds
+	secs := w.cfg.KillGuildPollSecs
+	if secs <= 0 {
+		secs = 300
+	}
+	rate := guildCount / secs
 	if rate < 1 {
 		rate = 1
 	} else if rate > 4 {
@@ -549,7 +575,7 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 		}
 
 		elapsed := time.Since(started)
-		remain := killPollWindow - elapsed
+		remain := w.guildPollWindow() - elapsed
 		if remain > 0 {
 			select {
 			case <-ctx.Done():
@@ -608,7 +634,7 @@ func (w *Worker) PlayerKillMonitor(ctx context.Context) {
 		case <-ctx.Done():
 			w.logger.Info("[KillMonitor] Player monitor stopped")
 			return
-		case <-time.After(1 * time.Minute):
+		case <-time.After(w.playerPollWindow()):
 		}
 	}
 }
@@ -779,7 +805,7 @@ func (w *Worker) MythicRunsMonitor(ctx context.Context) {
 		case <-ctx.Done():
 			w.logger.Info("[KillMonitor] Mythic Runs Monitor stopped")
 			return
-		case <-time.After(1 * time.Minute):
+		case <-time.After(w.mythicPollWindow()):
 		}
 	}
 }

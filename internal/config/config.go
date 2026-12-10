@@ -15,7 +15,11 @@ type Config struct {
 	SirusCookie        string
 	SirusCookieFile    string
 	SirusMinIntervalMs int
+	SirusRateReserve   int
 	DefaultRealm       string
+	KillGuildPollSecs  int
+	KillPlayerPollSecs int
+	MythicPollSecs     int
 	Realms             []string
 	SecondaryRealms    []string
 	SyncOnStart        bool
@@ -58,7 +62,11 @@ func LoadConfig() *Config {
 		SirusCookie:        os.Getenv("SIRUS_COOKIE"),
 		SirusCookieFile:    os.Getenv("SIRUS_COOKIE_FILE"),
 		SirusMinIntervalMs: getIntEnv("SIRUS_MIN_INTERVAL_MS", 2000),
+		SirusRateReserve:   getIntEnv("SIRUS_RATE_RESERVE", 1000),
 		DefaultRealm:       getDefaultRealm(),
+		KillGuildPollSecs:  getIntEnv("KILL_GUILD_POLL_SECONDS", 600),
+		KillPlayerPollSecs: getIntEnv("KILL_PLAYER_POLL_SECONDS", 600),
+		MythicPollSecs:     getIntEnv("MYTHIC_POLL_SECONDS", 300),
 		Realms:             getStringListEnv("SIRUS_REALMS", []string{"x3", "x5"}),
 		SecondaryRealms:    getStringListEnv("SIRUS_SECONDARY_REALMS", []string{"x5", "x3"}),
 		SyncOnStart:        os.Getenv("SYNC_LEADERBOARD_ON_START") == "true",

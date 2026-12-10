@@ -86,7 +86,11 @@ older than `freeJobMaxWait` (45s) is forced next to prevent starvation.
 | `SIRUS_BASE_URLS` | csv, default `https://sirus.su` |
 | `SIRUS_COOKIE` | raw `Cookie` header for authenticated endpoints (bossfight/runlog details); without it those endpoints return 401 |
 | `SIRUS_COOKIE_FILE` | file with the raw `Cookie` header; re-read before each request and **rewritten when Sirus refreshes the session** (`Set-Cookie`), so a `remember_web` session auto-renews without a restart. Prefer this over `SIRUS_COOKIE` |
-| `SIRUS_MIN_INTERVAL_MS` | global minimum spacing between Sirus requests, default `500`; 429 `Retry-After` longer than 5s fails fast so workers skip and retry later |
+| `SIRUS_MIN_INTERVAL_MS` | global minimum spacing between Sirus requests, default `2000`; 429 `Retry-After` longer than 5s fails fast so workers skip and retry later |
+| `SIRUS_RATE_RESERVE` | pause workers when `X-RateLimit-Remaining` drops below this, default `1000` |
+| `KILL_GUILD_POLL_SECONDS` | guild kill poll interval, default `600` |
+| `KILL_PLAYER_POLL_SECONDS` | player kill poll interval, default `600` |
+| `MYTHIC_POLL_SECONDS` | mythic latest-runs poll interval, default `300` |
 | `SIRUS_REALM` | default realm, `x3` |
 | `SIRUS_REALMS` | tracked realms, default `x3,x5` |
 | `SIRUS_SECONDARY_REALMS` | realms parsed for current raids only, default `x5,x3` |
