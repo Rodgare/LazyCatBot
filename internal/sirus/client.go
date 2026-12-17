@@ -56,6 +56,11 @@ type Client struct {
 	rateRemaining int64
 	rateReserve   int
 	budgetLow     bool
+
+	sessionMu     sync.Mutex
+	sessionState  int // 0 unknown, 1 valid, -1 invalid
+	sessionSince  time.Time
+	cookieRawFile string
 }
 
 // NewClient builds a Sirus API client. cookie is the raw Cookie header value
@@ -126,6 +131,12 @@ const maxCooldownWait = 5 * time.Second
 // lowBudgetPause is how long workers pause when the Sirus request budget is
 // nearly exhausted. After it lapses one request probes the budget again.
 const lowBudgetPause = 10 * time.Minute
+
+// sessionRecheckInterval throttles how often the client retries endpoints that
+// need an authenticated Sirus session after it has been rejected. Without this
+// every new kill kept hitting the protected endpoint, producing 401 floods and
+// eventually a long Sirus anti-bot block.
+const sessionRecheckInterval = 5 * time.Minute
 
 // SetRateReserve sets the X-RateLimit-Remaining threshold below which the
 // client pauses workers to leave headroom before the hard limit.
@@ -206,15 +217,89 @@ func (c *Client) reloadCookieFile() {
 	if err != nil {
 		return
 	}
-	loaded := parseCookieHeader(string(b))
+	raw := string(b)
+	loaded := parseCookieHeader(raw)
 	if len(loaded) == 0 {
 		return
 	}
 	c.cookieMu.Lock()
+	changed := c.cookieRawFile != raw
+	c.cookieRawFile = raw
 	for k, v := range loaded {
 		c.cookies[k] = v
 	}
 	c.cookieMu.Unlock()
+
+	if changed {
+		// A freshly dropped cookie should be tried on the next auth request
+		// instead of waiting for the recheck interval to lapse.
+		c.resetSessionState()
+	}
+}
+
+func (c *Client) resetSessionState() {
+	c.sessionMu.Lock()
+	wasInvalid := c.sessionState == -1
+	c.sessionState = 0
+	c.sessionSince = time.Now()
+	c.sessionMu.Unlock()
+	if wasInvalid {
+		c.logger.Info("Sirus cookie file changed; will re-check session on next request")
+	}
+}
+
+func (c *Client) markSessionInvalid(reason string) {
+	c.sessionMu.Lock()
+	prev := c.sessionState
+	c.sessionState = -1
+	c.sessionSince = time.Now()
+	c.sessionMu.Unlock()
+	if prev != -1 {
+		c.logger.Warn("Sirus session is not authorized; detailed reports are paused until SIRUS_COOKIE is refreshed",
+			"reason", reason, "retry_in", sessionRecheckInterval.String())
+	}
+}
+
+func (c *Client) markSessionValid() {
+	c.sessionMu.Lock()
+	prev := c.sessionState
+	c.sessionState = 1
+	c.sessionSince = time.Now()
+	c.sessionMu.Unlock()
+	if prev == -1 {
+		c.logger.Info("Sirus session is authorized again; detailed reports resumed")
+	}
+}
+
+// sessionAllowed reports whether an auth-required request may be attempted. When
+// the session is known invalid, only one probe is allowed every
+// sessionRecheckInterval so recovery is automatic but 401 floods are prevented.
+func (c *Client) sessionAllowed() bool {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.sessionState >= 0 {
+		return true
+	}
+	if time.Since(c.sessionSince) < sessionRecheckInterval {
+		return false
+	}
+	c.sessionSince = time.Now()
+	return true
+}
+
+// authRequest performs a request to an endpoint that requires a signed-in Sirus
+// session, skipping the HTTP call entirely while the session is known invalid.
+func (c *Client) authRequest(endpoint string, target any) error {
+	if !c.sessionAllowed() {
+		return fmt.Errorf("%w: session not authorized, request skipped (%s)", ErrUnauthorized, endpoint)
+	}
+	err := c.makeRequest(endpoint, target)
+	if err == nil {
+		c.markSessionValid()
+	} else if IsUnauthorized(err) {
+		c.markSessionInvalid(err.Error())
+	}
+	return err
 }
 
 // currentCookie returns the Cookie header value: the file wins when set, so a
@@ -281,8 +366,30 @@ func (c *Client) absorbSetCookies(resp *http.Response) {
 // CheckSession verifies that the configured session cookie is valid. Returns
 // ErrUnauthorized when the cookie is missing or expired.
 func (c *Client) CheckSession() error {
-	var raw json.RawMessage
-	return c.makeRequest("/api/v2/data", &raw)
+	var payload struct {
+		User json.RawMessage `json:"user"`
+	}
+	if err := c.makeRequest("/api/v2/data", &payload); err != nil {
+		if IsUnauthorized(err) {
+			c.markSessionInvalid(err.Error())
+		}
+		return err
+	}
+	if len(payload.User) == 0 || string(payload.User) == "null" {
+		err := fmt.Errorf("%w: /api/v2/data returned no user", ErrUnauthorized)
+		c.markSessionInvalid("no user in /api/v2/data")
+		return err
+	}
+	c.markSessionValid()
+	return nil
+}
+
+// SessionInvalid reports whether the last auth attempt showed that the Sirus
+// session is not authorized.
+func (c *Client) SessionInvalid() bool {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	return c.sessionState == -1
 }
 
 func (c *Client) cooldownRemaining() time.Duration {
@@ -468,7 +575,7 @@ func (c *Client) FetchMythicRunDetails(realm string, runID int) (*models.MythicR
 
 	var res models.MythicRun
 
-	if err := c.makeRequest(endpoint, &res); err != nil {
+	if err := c.authRequest(endpoint, &res); err != nil {
 		return nil, err
 	}
 
@@ -616,7 +723,7 @@ func (c *Client) FetchBossFightDetails(realm string, fightID int) (*models.BossF
 	endpoint := fmt.Sprintf("/api/base/%s/details/bossfight/%v", realm, fightID)
 	var fight models.BossFight
 
-	if err := c.makeRequest(endpoint, &fight); err != nil {
+	if err := c.authRequest(endpoint, &fight); err != nil {
 		return nil, err
 	}
 

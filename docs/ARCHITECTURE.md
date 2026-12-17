@@ -86,7 +86,7 @@ older than `freeJobMaxWait` (45s) is forced next to prevent starvation.
 | `SUPPORT_CHANNEL_ID` | channel where `/support` tickets are posted; `/reply` sends the answer to the user's DM (fallback: ping in the original channel) |
 | `SIRUS_BASE_URLS` | csv, default `https://sirus.su` |
 | `SIRUS_COOKIE` | raw `Cookie` header for authenticated endpoints (bossfight/runlog details); without it those endpoints return 401 |
-| `SIRUS_COOKIE_FILE` | file with the raw `Cookie` header; re-read before each request and **rewritten when Sirus refreshes the session** (`Set-Cookie`), so a `remember_web` session auto-renews without a restart. Prefer this over `SIRUS_COOKIE` |
+| `SIRUS_COOKIE_FILE` | file with the raw `Cookie` header; re-read before each request (replacing the file takes effect without a restart) and **rewritten when Sirus refreshes the session** (`Set-Cookie`). Auth endpoints are behind a circuit breaker: after a 401 they are skipped for 5 min and probed again automatically, so no 401 flood; while the session is invalid, kill reports fall back to a minimal notification built from the public feed. Prefer this over `SIRUS_COOKIE` |
 | `SIRUS_MIN_INTERVAL_MS` | global minimum spacing between Sirus requests, default `2000`; 429 `Retry-After` longer than 5s fails fast so workers skip and retry later |
 | `SIRUS_RATE_RESERVE` | pause workers when `X-RateLimit-Remaining` drops below this, default `1000` |
 | `KILL_FEED_POLL_SECONDS` | realm-wide kill feed poll interval, default `60` (covers all guilds; no per-guild requests) |

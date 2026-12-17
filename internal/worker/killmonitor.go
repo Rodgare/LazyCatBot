@@ -19,6 +19,7 @@ import (
 
 type Reporter interface {
 	SendKillReport(channelID string, report models.BossKillReport) error
+	SendFallbackKillReport(channelID string, report models.BossKillReport) error
 	EditKillReport(channelID, messageID string, report models.BossKillReport) error
 	SendMythicReport(channelID string, report *models.MythicReport) error
 	EditMythicReport(channelID, messageID string, report *models.MythicReport) error
@@ -135,6 +136,9 @@ type KillJob struct {
 	// Title and KillTime are surfaced in the queue notice when known.
 	Title    string
 	KillTime string
+	// Meta carries the public kill-feed entry so a minimal report can still be
+	// built when detailed fight data requires an unavailable Sirus session.
+	Meta *models.BossKill
 }
 
 type queueNotice struct {
@@ -173,6 +177,8 @@ type Worker struct {
 	pendingJobs             map[string]struct{}
 	deliveryMu              sync.Mutex
 	delivered               map[string]struct{}
+	raidNamesMu             sync.Mutex
+	raidNames               map[string]raidNamesEntry
 }
 
 func NewWorker(
@@ -206,6 +212,7 @@ func NewWorker(
 		activeNotices:           make(map[string][]queueNotice),
 		pendingJobs:             make(map[string]struct{}),
 		delivered:               make(map[string]struct{}),
+		raidNames:               make(map[string]raidNamesEntry),
 	}
 }
 
@@ -600,7 +607,7 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 
 		if len(due) > 0 {
 			w.prepareGuildPollLimiter(len(due))
-			kills, killRealms, killTimes := w.getGuildKillsFromFeed(due)
+			kills, killRealms, killMeta := w.getGuildKillsFromFeed(due)
 			sortedKillsIDs := w.sortKills(kills)
 
 			for _, killID := range sortedKillsIDs {
@@ -609,12 +616,15 @@ func (w *Worker) GuildKillMonitor(ctx context.Context) {
 					return
 				default:
 				}
+				meta := killMeta[killID]
+				metaCopy := meta
 				w.enqueueJob(KillJob{
 					KillID:   killID,
 					Realm:    killRealms[killID],
 					Channels: kills[killID],
 					Type:     "raid",
-					KillTime: killTimes[killID],
+					KillTime: meta.TimeEnd,
+					Meta:     &metaCopy,
 				})
 			}
 		}
@@ -973,54 +983,95 @@ func (w *Worker) StartProcessor(ctx context.Context) {
 func (w *Worker) processRaids(job KillJob) {
 	defer w.finishJob(job)
 	var report *models.BossKillReport
+	var fallback *models.BossKillReport
+	detailsTried := false
+	retryLater := false
 
 	for ch := range job.Channels {
 		if w.isDelivered(job.JobID, ch) || w.subStore.IsKillProcessed(job.KillID, ch) {
 			continue
 		}
 
-		if report == nil {
+		if !detailsTried {
+			detailsTried = true
 			w.apiLimiter.Wait()
 			enrichedKill, err := w.sirusClient.FetchBossFightDetails(job.Realm, job.KillID)
 			if err != nil {
 				switch {
 				case sirus.IsUnauthorized(err):
-					w.logger.Error("[Processor] Boss fight details require a Sirus session; set/refresh SIRUS_COOKIE (kill report skipped)",
-						"realm", job.Realm, "kill_id", job.KillID, "error", err)
+					// Sirus session is not authorized: no HTTP request was made
+					// (the client circuit-breaker pauses auth endpoints). Deliver
+					// a minimal report from the public feed when possible.
+					fallback = w.buildFallbackReport(job)
 				case sirus.IsRateLimited(err):
-					w.logger.Warn("[Processor] Boss fight details rate limited (kill report skipped)",
+					// The monitor loop already pauses polling during a cooldown;
+					// leave the kill unprocessed so it is retried afterwards.
+					w.logger.Warn("[Processor] Boss fight details rate limited (report deferred)",
 						"realm", job.Realm, "kill_id", job.KillID)
+					retryLater = true
 				default:
 					w.logger.Error("[Processor] Fetch Boss Fight Details err", "error", err)
+					retryLater = true
 				}
-				break
-			}
+			} else {
+				rep := w.createReport(enrichedKill, job.KillID, job.Realm)
+				w.enrichRaidCharacters(&rep, job.Realm)
+				report = &rep
 
-			rep := w.createReport(enrichedKill, job.KillID, job.Realm)
-			w.enrichRaidCharacters(&rep, job.Realm)
-			report = &rep
+				notice := "⚙️ Генерирую отчёт…"
+				if rep.BossName != "" {
+					notice += "\n**" + rep.BossName + "**"
+				}
+				if rep.MapName != "" {
+					notice += " · " + rep.MapName
+				}
+				if job.KillTime != "" {
+					notice += "\nКил: " + job.KillTime
+				}
+				w.editJobNotices(job.JobID, notice)
 
-			notice := "⚙️ Генерирую отчёт…"
-			if rep.BossName != "" {
-				notice += "\n**" + rep.BossName + "**"
-			}
-			if rep.MapName != "" {
-				notice += " · " + rep.MapName
-			}
-			if job.KillTime != "" {
-				notice += "\nКил: " + job.KillTime
-			}
-			w.editJobNotices(job.JobID, notice)
+				if w.killHistory != nil {
+					if err := w.killHistory.RecordKill(rep); err != nil {
+						w.logger.Error("[Processor] Record kill history err", "error", err, "kill_id", job.KillID)
+					}
+				}
 
-			if w.killHistory != nil {
-				if err := w.killHistory.RecordKill(rep); err != nil {
-					w.logger.Error("[Processor] Record kill history err", "error", err, "kill_id", job.KillID)
+				for _, p := range enrichedKill.Data.Players {
+					w.enqueueCharRefreshIfStale(job.Realm, p.Name, p.GUID)
 				}
 			}
+		}
 
-			for _, p := range enrichedKill.Data.Players {
-				w.enqueueCharRefreshIfStale(job.Realm, p.Name, p.GUID)
+		if retryLater {
+			continue
+		}
+
+		if fallback != nil {
+			if !w.subStore.IsReportsEnabled(fallback.GuildID, ch) {
+				w.markDelivered(job.JobID, ch)
+				w.markProcessed(job.KillID, ch)
+				continue
 			}
+			if w.isAccessSuppressed(ch) {
+				continue
+			}
+			if notice, hasNotice := w.takeNotice(job.JobID, ch); hasNotice && notice.MessageID != "" {
+				_ = w.reporter.DeleteNotice(ch, notice.MessageID)
+			}
+			w.markDelivered(job.JobID, ch)
+			w.markProcessed(job.KillID, ch)
+			if err := w.reporter.SendFallbackKillReport(ch, *fallback); err != nil {
+				w.handleReportDeliveryError(job.KillID, ch, err)
+			}
+			continue
+		}
+
+		if report == nil {
+			// Unauthorized and no public feed metadata (e.g. player-driven
+			// kill): mark handled so the kill is not retried on every poll.
+			w.markDelivered(job.JobID, ch)
+			w.markProcessed(job.KillID, ch)
+			continue
 		}
 
 		if !w.subStore.IsReportsEnabled(report.GuildID, ch) {
@@ -1102,10 +1153,10 @@ func (w *Worker) processMythicRuns(job KillJob) {
 		runDetails, err := w.sirusClient.FetchMythicRunDetails(job.Realm, job.KillID)
 		if err != nil {
 			if sirus.IsUnauthorized(err) {
-				// Runlog now needs a logged-in Sirus session (SIRUS_COOKIE).
-				// Post the latest-runs summary without combat details instead
-				// of dropping the report.
-				w.logger.Warn("[Processor] Run log requires auth, posting without combat details",
+				// Runlog needs a logged-in Sirus session (SIRUS_COOKIE). Post the
+				// latest-runs summary without combat details. The client already
+				// logs a single warning when the session becomes invalid.
+				w.logger.Debug("[Processor] Run log unavailable (session not authorized), posting without combat details",
 					"realm", job.Realm, "run_id", job.KillID)
 			} else if sirus.IsRateLimited(err) {
 				w.logger.Warn("[Processor] Run details rate limited, posting without combat details",
@@ -1224,10 +1275,10 @@ func (w *Worker) enrichRaidCharacters(report *models.BossKillReport, realm strin
 // so cost does not grow with the number of guilds. It paginates while entries
 // are fresh enough (KILL_FEED_MAX_AGE_MINUTES), capped by KILL_FEED_MAX_PAGES,
 // which handles prime-time bursts where new kills spill onto later pages.
-func (w *Worker) getGuildKillsFromFeed(byRealm map[string]map[int][]string) (map[int]map[string]bool, map[int]string, map[int]string) {
+func (w *Worker) getGuildKillsFromFeed(byRealm map[string]map[int][]string) (map[int]map[string]bool, map[int]string, map[int]models.BossKill) {
 	kills := make(map[int]map[string]bool)
 	killRealms := make(map[int]string)
-	killTimes := make(map[int]string)
+	killMeta := make(map[int]models.BossKill)
 
 	realms := make([]string, 0, len(byRealm))
 	for realm := range byRealm {
@@ -1253,7 +1304,7 @@ func (w *Worker) getGuildKillsFromFeed(byRealm map[string]map[int][]string) (map
 			if err != nil {
 				if sirus.IsRateLimited(err) {
 					w.logger.Warn("[KillMonitor] Realm kill feed paused, Sirus rate limited", "realm", realm)
-					return kills, killRealms, killTimes
+					return kills, killRealms, killMeta
 				}
 				w.logger.Error("[KillMonitor] Fetch Realm Latest BossKills err", "error", err, "realm", realm, "page", page)
 				break
@@ -1284,7 +1335,7 @@ func (w *Worker) getGuildKillsFromFeed(byRealm map[string]map[int][]string) (map
 					}
 					kills[kill.KillID][ch] = true
 					killRealms[kill.KillID] = realm
-					killTimes[kill.KillID] = kill.TimeEnd
+					killMeta[kill.KillID] = kill
 				}
 			}
 
@@ -1298,7 +1349,7 @@ func (w *Worker) getGuildKillsFromFeed(byRealm map[string]map[int][]string) (map
 		}
 	}
 
-	return kills, killRealms, killTimes
+	return kills, killRealms, killMeta
 }
 
 func parseFeedTime(s string) (time.Time, bool) {

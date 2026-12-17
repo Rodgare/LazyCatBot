@@ -317,6 +317,63 @@ func (r *DiscordReporter) SendKillReport(channelID string, report models.BossKil
 	return SendKillReport(r.session, channelID, report)
 }
 
+// SendFallbackKillReport posts a minimal kill notification when detailed fight
+// data cannot be loaded (no authorized Sirus session). It has no combat image.
+func (r *DiscordReporter) SendFallbackKillReport(channelID string, report models.BossKillReport) error {
+	if os.Getenv("DEBUG") == "true" {
+		debugChan := os.Getenv("DEBUG_CHANNEL_ID")
+		if debugChan != "" {
+			channelID = debugChan
+		}
+	}
+	_, err := r.session.ChannelMessageSendEmbed(channelID, fallbackKillEmbed(report))
+	return err
+}
+
+func fallbackKillEmbed(report models.BossKillReport) *discordgo.MessageEmbed {
+	var author *discordgo.MessageEmbedAuthor
+	if report.GuildName != "" {
+		author = &discordgo.MessageEmbedAuthor{
+			Name:    report.GuildName,
+			IconURL: fmt.Sprintf("https://sirus.su/api/base/%s/guild/%d/emblem.webp", report.Realm, report.GuildID),
+			URL:     fmt.Sprintf("https://sirus.su/base/guilds/%s/%d", report.Realm, report.GuildID),
+		}
+	}
+
+	var fields []*discordgo.MessageEmbedField
+	if report.PlayerCount > 0 {
+		comp := fmt.Sprintf("%d", report.PlayerCount)
+		if report.Healers > 0 || report.Tanks > 0 {
+			comp += fmt.Sprintf(" (танков: %d, хилов: %d)", report.Tanks, report.Healers)
+		}
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "Состав",
+			Value:  comp,
+			Inline: true,
+		})
+	}
+	if report.KilledAt != "" {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "Когда убили",
+			Value:  formatKilledAt(report.KilledAt),
+			Inline: true,
+		})
+	}
+
+	return &discordgo.MessageEmbed{
+		Author: author,
+		Title:  fmt.Sprintf("%s — %s", report.MapName, report.BossName),
+		URL:    fmt.Sprintf("https://sirus.su/base/pve-progression/boss-kill/%s/%d", report.Realm, report.KillID),
+		Description: "⚠️ **Босс убит.** Детальный отчёт (DPS/HPS и состав рейда) сейчас недоступен: " +
+			"у бота нет активной авторизованной сессии Sirus. Как только сессия будет обновлена, " +
+			"отчёты снова придут полностью.",
+		Color:     0xf1c40f,
+		Fields:    fields,
+		Footer:    &discordgo.MessageEmbedFooter{Text: generateJoke()},
+		Timestamp: time.Now().Format(time.RFC3339),
+	}
+}
+
 func (r *DiscordReporter) EditKillReport(channelID, messageID string, report models.BossKillReport) error {
 	return EditKillReport(r.session, channelID, messageID, report)
 }
