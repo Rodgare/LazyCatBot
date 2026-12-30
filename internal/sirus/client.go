@@ -368,6 +368,9 @@ func (c *Client) absorbSetCookies(resp *http.Response) {
 func (c *Client) CheckSession() error {
 	var payload struct {
 		User json.RawMessage `json:"user"`
+		Data *struct {
+			ID json.RawMessage `json:"id"`
+		} `json:"data"`
 	}
 	if err := c.makeRequest("/api/v2/data", &payload); err != nil {
 		if IsUnauthorized(err) {
@@ -375,7 +378,12 @@ func (c *Client) CheckSession() error {
 		}
 		return err
 	}
-	if len(payload.User) == 0 || string(payload.User) == "null" {
+	hasUser := len(payload.User) > 0 && string(payload.User) != "null"
+	hasDataID := payload.Data != nil &&
+		len(payload.Data.ID) > 0 &&
+		string(payload.Data.ID) != "null" &&
+		string(payload.Data.ID) != "0"
+	if !hasUser && !hasDataID {
 		err := fmt.Errorf("%w: /api/v2/data returned no user", ErrUnauthorized)
 		c.markSessionInvalid("no user in /api/v2/data")
 		return err
