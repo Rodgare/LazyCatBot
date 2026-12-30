@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"LazyCatBot/internal/models"
 	"LazyCatBot/internal/sirus"
 	"time"
 
@@ -9,9 +10,7 @@ import (
 
 func (w *Worker) StartLeaderboardSync() {
 	w.logger.Info("Starting leaderboard sync system...")
-	for _, r := range w.cfg.Realms {
-		w.syncRealm(r, false)
-	}
+	w.syncRealms(w.cfg.Realms, false)
 	w.logger.Info("All actual data updated. Sleeping to next 3:00 a.m...")
 }
 
@@ -25,13 +24,62 @@ func (w *Worker) StartLeaderboardSyncOnStart() {
 		realms = w.cfg.Realms
 	}
 	w.logger.Info("Startup leaderboard sync requested", "realms", realms, "force", w.cfg.SyncForce)
-	for _, r := range realms {
-		w.syncRealm(r, w.cfg.SyncForce)
-	}
+	w.syncRealms(realms, w.cfg.SyncForce)
 	w.logger.Info("Startup leaderboard sync finished")
 }
 
-func (w *Worker) syncRealm(r string, force bool) {
+// syncRealms refreshes the small actual-raids menu for every target realm
+// before starting the heavy leaderboard parsing. The refresh does not depend
+// on any realm's parse state, so one realm hitting a 429 later cannot leave
+// another realm's /top menu stale.
+func (w *Worker) syncRealms(realms []string, force bool) {
+	feeds := w.refreshActualRaids(realms)
+	for _, r := range realms {
+		actualRaids, ok := feeds[r]
+		if !ok {
+			continue
+		}
+		w.syncRealmParsing(r, actualRaids, force)
+	}
+}
+
+// refreshActualRaids fetches and stores the "actual" raid list for each realm.
+// All fetches happen up front so every realm is refreshed while no 429 cooldown
+// exists; parsing starts only after the whole menu set is persisted.
+func (w *Worker) refreshActualRaids(realms []string) map[string]models.ActualSirusRaids {
+	feeds := make(map[string]models.ActualSirusRaids, len(realms))
+	for _, r := range realms {
+		actualRaids, err := w.sirusClient.FetchActualRaids(r)
+		if err != nil {
+			w.logger.Error("Error fetching actual raids", "realm", r, "error", err)
+			continue
+		}
+
+		rows := make([]models.ActualRaid, 0, len(actualRaids))
+		for _, raid := range actualRaids {
+			if !raid.Actual || sirus.IsRaidBannedForDpsMeter(raid.Order) {
+				continue
+			}
+			for bossID := range raid.Encounters {
+				rows = append(rows, models.ActualRaid{RaidID: raid.Order, BossID: bossID})
+			}
+		}
+
+		if err := w.arStore.ReplaceActualRaids(r, rows); err != nil {
+			w.logger.Error("Error saving actual raids", "realm", r, "error", err)
+			// Keep parsing with the fetched data even if the menu write failed.
+			feeds[r] = actualRaids
+			continue
+		}
+		feeds[r] = actualRaids
+		w.logger.Info("Actual raids refreshed", "realm", r, "entries", len(rows))
+	}
+	return feeds
+}
+
+// syncRealmParsing parses the leaderboard for one realm. Raids banned from the
+// DPS meter are excluded entirely and never hit the Sirus API.
+func (w *Worker) syncRealmParsing(r string, actualRaids models.ActualSirusRaids, force bool) {
 	if d := w.sirusCooldown(); d > 0 {
 		w.logger.Warn("Leaderboard sync skipped, Sirus rate limited", "realm", r, "remaining", d.Round(time.Second).String())
 		return
@@ -39,27 +87,17 @@ func (w *Worker) syncRealm(r string, force bool) {
 	syncDate := time.Now().In(time.FixedZone("MSK", 3*3600)).Format("2006-01-02")
 	weekFrom, _ := w.sirusClient.GetSirusDates()
 
-	actualRaids, err := w.sirusClient.FetchActualRaids(r)
-	if err != nil {
-		w.logger.Error("Error fetching actual raids", "realm", r, "error", err)
-		return
-	}
-
 	onlyActual := w.cfg.IsSecondaryRealm(r)
 
-	w.arStore.ResetActualRaids(r)
-
 	for _, raid := range actualRaids {
+		if sirus.IsRaidBannedForDpsMeter(raid.Order) {
+			w.logger.Info("Skipping DPS-meter banned raid", "realm", r, "raid_id", raid.Order, "raid_name", raid.MapName)
+			continue
+		}
 		if onlyActual && !raid.Actual {
 			w.logger.Info("Skipping non-actual raid on secondary realm",
 				"realm", r, "raid_id", raid.Order, "raid_name", raid.MapName)
 			continue
-		}
-
-		if raid.Actual && !sirus.IsRaidBannedForDpsMeter(raid.Order) {
-			for bossID := range raid.Encounters {
-				w.arStore.UpdateActualRaids(raid.Order, bossID, r)
-			}
 		}
 
 		for bossID, encounter := range raid.Encounters {
@@ -145,9 +183,7 @@ func (w *Worker) RequestLeaderboardSync(realm string, force bool) {
 			realms = []string{realm}
 		}
 		w.logger.Info("Leaderboard resync via admin command", "realms", realms, "force", force)
-		for _, r := range realms {
-			w.syncRealm(r, force)
-		}
+		w.syncRealms(realms, force)
 		w.logger.Info("Leaderboard resync finished")
 	}()
 }

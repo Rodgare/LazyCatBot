@@ -106,7 +106,7 @@ type GuildSub struct {
 }
 
 func (s *SubscribeStorage) GetGuildSubsByChannel(channelID string) ([]GuildSub, error) {
-	query := `SELECT guild_id, COALESCE(realm, 'x3') FROM subscribe WHERE channel_id = ?`
+	query := `SELECT guild_id, COALESCE(realm, 'x3') FROM subscribe WHERE channel_id = ? ORDER BY guild_id`
 	rows, err := s.db.Query(query, channelID)
 	if err != nil {
 		return nil, err

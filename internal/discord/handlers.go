@@ -689,33 +689,66 @@ func (h *BotHandler) HandleTopMCommand(s *discordgo.Session, i *discordgo.Intera
 			})
 		}
 
-		if len(options) > 25 {
-			options = options[:25]
-		}
-
 		if len(options) == 0 {
 			continue
 		}
 
-		menu := discordgo.SelectMenu{
-			CustomID:    fmt.Sprintf("select_raid_%d", raidID),
-			Placeholder: fmt.Sprintf("🏰 %s", raidName),
-			MenuType:    discordgo.StringSelectMenu,
-			Options:     options,
-		}
-		rows = append(rows, discordgo.ActionsRow{
-			Components: []discordgo.MessageComponent{menu},
-		})
+		// Discord caps a select menu at 25 options and a message at 5 component
+		// rows. Split a large raid into several select menus so no boss/role is
+		// silently truncated; extra rows are sent as follow-up messages below.
+		const maxSelectOptions = 25
+		totalChunks := (len(options) + maxSelectOptions - 1) / maxSelectOptions
 
-		if len(rows) >= 5 {
-			break
+		for chunk := 0; chunk < totalChunks; chunk++ {
+			start := chunk * maxSelectOptions
+			end := start + maxSelectOptions
+			if end > len(options) {
+				end = len(options)
+			}
+
+			customID := fmt.Sprintf("select_raid_%d", raidID)
+			placeholder := fmt.Sprintf("🏰 %s", raidName)
+			if totalChunks > 1 {
+				customID = fmt.Sprintf("select_raid_%d_%d", raidID, chunk+1)
+				placeholder = fmt.Sprintf("🏰 %s (%d/%d)", raidName, chunk+1, totalChunks)
+			}
+
+			menu := discordgo.SelectMenu{
+				CustomID:    customID,
+				Placeholder: placeholder,
+				MenuType:    discordgo.StringSelectMenu,
+				Options:     options[start:end],
+			}
+			rows = append(rows, discordgo.ActionsRow{
+				Components: []discordgo.MessageComponent{menu},
+			})
 		}
 	}
 	if len(rows) == 0 {
 		reply("📭 Список актуальных боссов пуст", nil)
 		return
 	}
-	reply("🏆 **Выберите босса и роль** — период рейтинга выберете следующим шагом (2 КД бесплатно, 4 КД и всё время — с премиумом):", rows)
+
+	const maxRowsPerMessage = 5
+	content := "🏆 **Выберите босса и роль** — период рейтинга выберете следующим шагом (2 КД бесплатно, 4 КД и всё время — с премиумом):"
+	if len(rows) <= maxRowsPerMessage {
+		reply(content, rows)
+		return
+	}
+
+	reply(content, rows[:maxRowsPerMessage])
+	for start := maxRowsPerMessage; start < len(rows); start += maxRowsPerMessage {
+		end := start + maxRowsPerMessage
+		if end > len(rows) {
+			end = len(rows)
+		}
+		if _, err := s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
+			Content:    "🏆 **Выберите босса и роль** (продолжение):",
+			Components: rows[start:end],
+		}); err != nil {
+			h.Logger.Error("top: followup menu error", "error", err)
+		}
+	}
 }
 
 func (h *BotHandler) HandleTopMMythicCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
